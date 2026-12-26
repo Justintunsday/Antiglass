@@ -9,11 +9,19 @@ typedef struct { CGFloat v[20]; } AGColourMatrix;
 
 static char AGKeyboardKey, AGGradientKey;
 static NSUInteger AGEpoch = 1;
+static NSHashTable<UIView *> *AGSurfaces;
+@interface UIView (AGKeyboardCorners)
+- (void)_setCornerMask:(id)mask;
+@end
+@interface UIVisualEffectView (AGKeyboardStyle)
+- (NSInteger)style;
+@end
 static BOOL AGEnabled(void) { return IOS18FeatOn(IOS18FeatHomeSearchLibrary); }
 static BOOL AGNeedsUpdate(UIView *view, const void *key) {
     NSUInteger stamp = (AGEpoch << 4) | (view.traitCollection.userInterfaceStyle << 1)
         | UIAccessibilityIsReduceTransparencyEnabled();
     if ([objc_getAssociatedObject(view,key) unsignedIntegerValue] == stamp) return NO;
+    [AGSurfaces addObject:view];
     objc_setAssociatedObject(view,key,@(stamp),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
 }
@@ -65,13 +73,33 @@ static void AGApplySearchEffects(UIVisualEffectView *header) {
 
 // UIKBBackdropView transitionToStyle: in 22F76 UIKitCore. The input
 // assistant can have zero height until the keyboard changes mode.
+// Only flatten the docked keyboard. Leave floating/split input windows alone.
+static void AGSquareDockedKeyboard(UIVisualEffectView *view) {
+    if (!view.window || CGRectGetWidth(view.bounds) < CGRectGetWidth(view.window.bounds)-1) return;
+    UIView *node = view;
+    for (int i=0; node && i<5 && ![node isKindOfClass:UIWindow.class]; ++i, node=node.superview) {
+        NSString *name = NSStringFromClass(node.class);
+        if (i && ![name hasPrefix:@"UIKB"] && ![name isEqual:@"UIInputSetHostView"] &&
+            ![name isEqual:@"TUISystemInputAssistantView"] && ![name isEqual:@"UIView"]) break;
+        if (node.layer.cornerRadius > 0) node.layer.cornerRadius = 0;
+        if (node.layer.mask) node.layer.mask = nil;
+    }
+    if (view.contentView.layer.cornerRadius > 0) view.contentView.layer.cornerRadius = 0;
+}
+
 static void AGKeyboard(UIVisualEffectView *view) {
     if (!AGEnabled() || CGRectIsEmpty(view.bounds)) return;
     BOOL dark = view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    AGSquareDockedKeyboard(view);
     BOOL glass = IOS18ClassifyGlassEffect(view.effect) != 0;
     if (!AGNeedsUpdate(view,&AGKeyboardKey) && !glass) return;
     BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
     if (glass || reduced) view.effect = nil;
+    if ([view respondsToSelector:@selector(_setCornerMask:)] &&
+        view.window && CGRectGetWidth(view.bounds) >= CGRectGetWidth(view.window.bounds)-1)
+        [view _setCornerMask:nil];
+    NSInteger style = [view respondsToSelector:@selector(style)] ? [view style] : -1;
+    BOOL bright = style == 0xf3e;
     Class cls = NSClassFromString(@"UIColorEffect");
     BOOL applied = NO;
     if (!reduced && [view respondsToSelector:@selector(setBackgroundEffects:)] &&
@@ -82,13 +110,15 @@ static void AGKeyboard(UIVisualEffectView *view) {
             AGColourMatrix dim = {{.27,0,0,0,0,.27,0,0,0,0,.27,0,0,0,0,.27,.1679,.1679,.1679,.73}};
             AGColourMatrix light = {{.1742,-.0998,-.0194,0,-.0509,.1252,-.0193,0,
                 -.0509,-.0998,.2057,0,0,0,0,1,.8625,.87,.885,0}};
+            AGColourMatrix standard = {{.1423,-.0977,-.019,0,-.0498,.0943,-.0189,0,
+                -.0498,-.0977,.1731,0,0,0,1,.7932,.8045,.8272,0}};
             NSMethodSignature *sig = [cls methodSignatureForSelector:@selector(colorEffectMatrix:)];
             NSUInteger size = 0;
             if (sig.numberOfArguments == 3)
                 NSGetSizeAndAlignment([sig getArgumentTypeAtIndex:2], &size, NULL);
             if (size == sizeof(AGColourMatrix)) {
-                id matrix = [(Class<AGMatrixEffects>)cls colorEffectMatrix:dark ? dim : light];
-                id blur = [UIBlurEffect effectWithBlurRadius:20.0];
+                id matrix = [(Class<AGMatrixEffects>)cls colorEffectMatrix:dark ? dim : (bright ? light : standard)];
+                id blur = [UIBlurEffect effectWithBlurRadius:(dark || bright) ? 20.0 : 30.0];
                 id sat = [(Class<AGSearchColourEffects>)cls colorEffectSaturate:1.8];
                 if (blur && matrix && sat) {
                     [view setBackgroundEffects:dark ? @[blur,sat,matrix] : @[blur,matrix]];
@@ -99,8 +129,8 @@ static void AGKeyboard(UIVisualEffectView *view) {
     }
     if (!applied && !reduced) view.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
     view.backgroundColor = reduced ? [UIColor colorWithWhite:dark ? .23 : .83 alpha:1] : UIColor.clearColor;
-    if (kIOS18DebugLog) IOS18DebugLog([NSString stringWithFormat:@"Spotlight keyboard %@ %@ matrix=%d dark=%d glass=%d",
-        NSStringFromClass(view.class),NSStringFromCGRect(view.bounds),applied,dark,IOS18ClassifyGlassEffect(view.effect)]);
+    if (kIOS18DebugLog) IOS18DebugLog([NSString stringWithFormat:@"Spotlight keyboard %@ %@ matrix=%d dark=%d glass=%d style=%ld",
+        NSStringFromClass(view.class),NSStringFromCGRect(view.bounds),applied,dark,IOS18ClassifyGlassEffect(view.effect),(long)style]);
 }
 
 static void AGTransition(UIView *host) {
@@ -205,6 +235,7 @@ static char AGHeaderStyleKey, AGClipKey;
 
 void IOS18InitSpotlightSearch(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        AGSurfaces = [NSHashTable weakObjectsHashTable];
         Class kb = NSClassFromString(@"UIKBBackdropView");
         Class assistant = NSClassFromString(@"UIKBVisualEffectView");
         Class transition = NSClassFromString(@"SPUIDynamicKeyboardVisualEffectView");
@@ -222,11 +253,14 @@ void IOS18InitSpotlightSearch(void) {
             [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note) {
                     ++AGEpoch;
-                    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-                        if (![scene isKindOfClass:UIWindowScene.class]) continue;
-                        for (UIWindow *win in ((UIWindowScene *)scene).windows) {
-                            if (!win.hidden) [win setNeedsLayout];
-                        }
+                    for (UIView *surface in AGSurfaces.allObjects) {
+                        if (!surface.window) continue;
+                        UIView *target = surface;
+                        if ([surface isKindOfClass:NSClassFromString(@"SPUIKeyboardGradientView")])
+                            target = surface.superview.superview;
+                        else if ([surface isKindOfClass:NSClassFromString(@"SPUIKeyboardGaussianBlurView")])
+                            target = surface.superview;
+                        [target setNeedsLayout];
                     }
                 }];
         }
