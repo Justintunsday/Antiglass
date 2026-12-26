@@ -131,26 +131,27 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
 %end
 %end
 
-static void AGMeasure(UIView *v, int d, NSMutableString *log) {
-    if (v.hidden || v.alpha < .01 || d > 48 || log.length > 100000) return;
-    CGRect r = [v convertRect:v.bounds toView:v.window];
-    if (CGRectGetMinY(r) < 220 || CGRectGetMaxY(r) > 780)
-        [log appendFormat:@"%d %@ %.0f %.0f %.0f %.0f c%d m%d\n",d,NSStringFromClass(v.class),r.origin.x,r.origin.y,r.size.width,r.size.height,v.clipsToBounds,v.layer.mask != nil];
-    for (UIView *sub in v.subviews) AGMeasure(sub,d+1,log);
+%group AGSpotlightSuggestions
+%hook SearchUIMultiResultAppCollectionCell
+- (void)layoutSubviews {
+    %orig;
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    UIView *content = cell.contentView;
+    // 23G90 compatibility cells start 16 pt into a 94 pt row. The 64 pt
+    // image and its label occupy 87 pt. Center the artwork in that row
+    // without changing collection layout attributes or cell hit targets.
+    if (!AGEnabled() || fabs(content.bounds.size.width - 64) > 1 ||
+        fabs(content.bounds.size.height - 78) > 1) return;
+    for (UIView *icon in content.subviews) {
+        if (![icon isKindOfClass:NSClassFromString(@"SearchUIHomeScreenAppIconView")]) continue;
+        CATransform3D fit = CATransform3DMakeScale(60.0/64.0,60.0/64.0,1);
+        fit.m42 = -12;
+        if (!CATransform3DEqualToTransform(icon.layer.sublayerTransform,fit))
+            icon.layer.sublayerTransform = fit;
+    }
 }
-static void AGSample(void) {
-    static BOOL pending;
-    if (!kIOS18DebugLog || pending) return;
-    pending = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        pending = NO;
-        NSMutableString *log = [NSMutableString stringWithString:@"AGSample\n"];
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
-            if ([s isKindOfClass:UIWindowScene.class])
-                for (UIWindow *win in ((UIWindowScene *)s).windows) AGMeasure(win,0,log);
-        IOS18DebugLog(log);
-    });
-}
+%end
+%end
 %group AGSpotlightSearch
 %hook SPUIHeaderBlurView
 - (void)layoutSubviews {
@@ -172,7 +173,7 @@ static void AGSample(void) {
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
     AGKeepFieldVisible(header);
-    AGSample();
+
 
 }
 %end
@@ -204,6 +205,10 @@ void IOS18InitSpotlightSearch(void) {
                 }];
         }
 
+        Class suggestion = NSClassFromString(@"SearchUIMultiResultAppCollectionCell");
+        if ([suggestion isSubclassOfClass:UICollectionViewCell.class]) {
+            %init(AGSpotlightSuggestions, SearchUIMultiResultAppCollectionCell=suggestion);
+        }
         Class dock = NSClassFromString(@"UIKeyboardDockView");
         if ([dock isSubclassOfClass:UIView.class]) {
             %init(AGSpotlightDock, UIKeyboardDockView=dock);
