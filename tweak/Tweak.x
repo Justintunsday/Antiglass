@@ -650,7 +650,7 @@ extern void AGInstallGlassSettings(void);
         // Keep SpringBoard, PosterBoard, Poster extensions, iconservicesagent, and Spotlight
         // out of UIDesignRequiresCompatibility so live Gaussian blur, PosterBoard editor layout,
         // and Spotlight SearchUI pill/suggestions layout stay intact.
-        kSkipCompatDesign = kIsSystemShellProcess || kIsSpotlightProcess || kIsPosterProcess ||
+        kSkipCompatDesign = kIsSystemShellProcess || kIsPosterProcess ||
                             (kIOS18ProcKind == IOS18ProcIconServicesAgent);
 
         if (!kIsSpotlightProcess) {
@@ -680,7 +680,7 @@ extern void AGInstallGlassSettings(void);
                            (void *)hook_CFBundleGetInfoDictionary,
                            (void **)&orig_CFBundleGetInfoDictionary);
             void *solSym = dlsym(RTLD_DEFAULT, "_UISolariumEnabled");
-            if (solSym) {
+            if (solSym && !kIsSpotlightProcess) {
                 MSHookFunction(solSym,
                                (void *)hook_UISolariumEnabled,
                                (void **)&orig_UISolariumEnabled);
@@ -713,7 +713,10 @@ extern void AGInstallGlassSettings(void);
                 break;
             }
             case IOS18ProcSpotlight:
-                if (kIOS18FeatureMask & IOS18FeatHomeSearchLibrary) IOS18InitSpotlightSearch();
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    BOOL active = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue];
+                    IOS18DebugLog(active ? @"Spotlight test: compatibility YES only" : @"Spotlight test: compatibility NO");
+                });
                 if (kIOS18FeatureMask & IOS18FeatIconPipelineMask) {
                     IOS18InitIconGlassOff();
                 }
