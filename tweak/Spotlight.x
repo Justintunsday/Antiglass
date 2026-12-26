@@ -10,9 +10,6 @@ typedef struct { CGFloat v[20]; } AGColourMatrix;
 static char AGKeyboardKey, AGGradientKey;
 static NSUInteger AGEpoch = 1;
 static NSHashTable<UIView *> *AGSurfaces;
-@interface UIView (AGKeyboardCorners)
-- (void)_setCornerMask:(id)mask;
-@end
 @interface UIVisualEffectView (AGKeyboardStyle)
 - (NSInteger)style;
 @end
@@ -73,32 +70,47 @@ static void AGApplySearchEffects(UIVisualEffectView *header) {
 
 // UIKBBackdropView transitionToStyle: in 22F76 UIKitCore. The input
 // assistant can have zero height until the keyboard changes mode.
-// Only flatten the docked keyboard. Leave floating/split input windows alone.
-static void AGSquareDockedKeyboard(UIVisualEffectView *view) {
-    if (!view.window || CGRectGetWidth(view.bounds) < CGRectGetWidth(view.window.bounds)-1) return;
-    UIView *node = view;
-    for (int i=0; node && i<5 && ![node isKindOfClass:UIWindow.class]; ++i, node=node.superview) {
-        NSString *name = NSStringFromClass(node.class);
-        if (i && ![name hasPrefix:@"UIKB"] && ![name isEqual:@"UIInputSetHostView"] &&
-            ![name isEqual:@"TUISystemInputAssistantView"] && ![name isEqual:@"UIView"]) break;
-        if (node.layer.cornerRadius > 0) node.layer.cornerRadius = 0;
-        if (node.layer.mask) node.layer.mask = nil;
+// Keep the system's key plane and geometry. Put the effect on the input
+// host so the iOS 26 mask on the inner backdrop never clips the material.
+static char AGPlaneKey;
+static void AGKeyboard(UIVisualEffectView *source) {
+    UIVisualEffectView *plane = objc_getAssociatedObject(source,&AGPlaneKey);
+    if (!AGEnabled() || CGRectIsEmpty(source.bounds) || !source.window) {
+        if (plane) {
+            [plane removeFromSuperview];
+            source.alpha = 1;
+        }
+        return;
     }
-    if (view.contentView.layer.cornerRadius > 0) view.contentView.layer.cornerRadius = 0;
-}
-
-static void AGKeyboard(UIVisualEffectView *view) {
-    if (!AGEnabled() || CGRectIsEmpty(view.bounds)) return;
-    BOOL dark = view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    AGSquareDockedKeyboard(view);
+    UIView *host = source.superview;
+    while (host && ![host isKindOfClass:NSClassFromString(@"UIInputSetHostView")]) host = host.superview;
+    BOOL docked = host && [source isKindOfClass:NSClassFromString(@"UIKBBackdropView")] &&
+                  CGRectGetWidth(source.bounds) >= CGRectGetWidth(source.window.bounds)-1;
+    if (docked) {
+        if (!plane) {
+            plane = [[UIVisualEffectView alloc] initWithEffect:nil];
+            plane.userInteractionEnabled = NO;
+            plane.accessibilityElementsHidden = YES;
+            objc_setAssociatedObject(source,&AGPlaneKey,plane,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (plane.superview != host) [host insertSubview:plane atIndex:0];
+        CGRect rect = [source convertRect:source.bounds toView:host];
+        if (!CGRectEqualToRect(plane.frame,rect)) plane.frame = rect;
+        if (source.alpha != 0) source.alpha = 0;
+        if (IOS18ClassifyGlassEffect(source.effect)) source.effect = nil;
+    } else if (plane.superview) {
+        [plane removeFromSuperview];
+        source.alpha = 1;
+    }
+    UIVisualEffectView *view = docked ? plane : source;
+    BOOL dark = source.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     BOOL glass = IOS18ClassifyGlassEffect(view.effect) != 0;
-    if (!AGNeedsUpdate(view,&AGKeyboardKey) && !glass) return;
+    BOOL dirty = AGNeedsUpdate(source,&AGKeyboardKey);
+    if (!dirty && !glass && (!docked || objc_getAssociatedObject(plane,&AGPlaneKey))) return;
+    if (docked && !objc_getAssociatedObject(plane,&AGPlaneKey)) objc_setAssociatedObject(plane,&AGPlaneKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
     if (glass || reduced) view.effect = nil;
-    if ([view respondsToSelector:@selector(_setCornerMask:)] &&
-        view.window && CGRectGetWidth(view.bounds) >= CGRectGetWidth(view.window.bounds)-1)
-        [view _setCornerMask:nil];
-    NSInteger style = [view respondsToSelector:@selector(style)] ? [view style] : -1;
+    NSInteger style = [source respondsToSelector:@selector(style)] ? [source style] : -1;
     BOOL bright = style == 0xf3e;
     Class cls = NSClassFromString(@"UIColorEffect");
     BOOL applied = NO;
@@ -167,6 +179,15 @@ static void AGTransition(UIView *host) {
 
 %group AGKB
 %hook UIKBBackdropView
+- (void)didMoveToWindow {
+    %orig;
+    UIVisualEffectView *source = (UIVisualEffectView *)self;
+    if (!source.window) {
+        UIVisualEffectView *plane = objc_getAssociatedObject(source,&AGPlaneKey);
+        [plane removeFromSuperview];
+        if (plane) source.alpha = 1;
+    } else [source setNeedsLayout];
+}
 - (void)layoutSubviews {
     %orig;
     AGKeyboard((UIVisualEffectView *)self);
