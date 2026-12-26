@@ -114,6 +114,43 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     }
 }
 
+%group AGSpotlightDock
+%hook UIKeyboardDockView
+- (void)layoutSubviews {
+    %orig;
+    UIView *dock = (UIView *)self;
+    if (!AGEnabled() || dock.hidden || CGRectGetWidth(dock.bounds) < 300) return;
+    CGFloat width = CGRectGetWidth(dock.bounds);
+    for (UIView *button in dock.subviews) {
+        if (![button isKindOfClass:NSClassFromString(@"UIKeyboardDockItemButton")]) continue;
+        CGPoint p = button.center;
+        if (p.x < 24 || p.x > width - 24)
+            button.center = CGPointMake(p.x < width/2 ? 40 : width - 40, p.y);
+    }
+}
+%end
+%end
+
+static void AGMeasure(UIView *v, int d, NSMutableString *log) {
+    if (v.hidden || v.alpha < .01 || d > 48 || log.length > 100000) return;
+    CGRect r = [v convertRect:v.bounds toView:v.window];
+    if (CGRectGetMinY(r) < 220 || CGRectGetMaxY(r) > 780)
+        [log appendFormat:@"%d %@ %.0f %.0f %.0f %.0f c%d m%d\n",d,NSStringFromClass(v.class),r.origin.x,r.origin.y,r.size.width,r.size.height,v.clipsToBounds,v.layer.mask != nil];
+    for (UIView *sub in v.subviews) AGMeasure(sub,d+1,log);
+}
+static void AGSample(void) {
+    static BOOL pending;
+    if (!kIOS18DebugLog || pending) return;
+    pending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        pending = NO;
+        NSMutableString *log = [NSMutableString stringWithString:@"AGSample\n"];
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+            if ([s isKindOfClass:UIWindowScene.class])
+                for (UIWindow *win in ((UIWindowScene *)s).windows) AGMeasure(win,0,log);
+        IOS18DebugLog(log);
+    });
+}
 %group AGSpotlightSearch
 %hook SPUIHeaderBlurView
 - (void)layoutSubviews {
@@ -135,6 +172,7 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
     AGKeepFieldVisible(header);
+    AGSample();
 
 }
 %end
@@ -166,6 +204,10 @@ void IOS18InitSpotlightSearch(void) {
                 }];
         }
 
+        Class dock = NSClassFromString(@"UIKeyboardDockView");
+        if ([dock isSubclassOfClass:UIView.class]) {
+            %init(AGSpotlightDock, UIKeyboardDockView=dock);
+        }
         Class header = NSClassFromString(@"SPUIHeaderBlurView");
         if ([header isSubclassOfClass:UIVisualEffectView.class]) {
             %init(AGSpotlightSearch, SPUIHeaderBlurView=header);
