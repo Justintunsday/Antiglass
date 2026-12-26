@@ -99,19 +99,18 @@ static void AGTransition(UIView *host) {
 %end
 
 static char AGHeaderStyleKey;
-static void AGInspect(UIView *v, NSUInteger depth, NSMutableString *out) {
-    if (!v || depth > 9 || out.length > 6000) return;
-    [out appendFormat:@"%lu %@ %@ %.2f h%d r%.1f %@\n",(unsigned long)depth,NSStringFromClass(v.class),
-        NSStringFromCGRect(v.frame),v.alpha,v.hidden,v.layer.cornerRadius,
-        [v isKindOfClass:UIVisualEffectView.class] ? NSStringFromClass(((UIVisualEffectView *)v).effect.class) : @""];
-    for (UIView *child in v.subviews) AGInspect(child,depth+1,out);
-}
 static void AGKeepFieldVisible(UIVisualEffectView *header) {
-    UIView *content = header.contentView;
-    if (content.alpha < .99) content.alpha = 1;
-    for (UIView *v in content.subviews) {
-        if (![v isKindOfClass:UITextField.class]) continue;
-        if (v.alpha < .99) v.alpha = 1;
+    // Compatibility mode places the field in a separate sibling wrapper.
+    UIView *parent = header.superview;
+    NSArray<UIView *> *siblings = parent.subviews;
+    for (UIView *wrapper in siblings) {
+        if (wrapper == header) continue;
+        for (UIView *child in wrapper.subviews) {
+            if (![child isKindOfClass:NSClassFromString(@"SPUITextField")]) continue;
+            if ([siblings indexOfObjectIdenticalTo:header] > [siblings indexOfObjectIdenticalTo:wrapper])
+                [parent insertSubview:header belowSubview:wrapper];
+            return;
+        }
     }
 }
 
@@ -125,16 +124,6 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     if (!content) return;
     if (AGNeedsUpdate(header, &AGHeaderStyleKey) || IOS18ClassifyGlassEffect(header.effect)) {
         AGApplySearchEffects(header);
-        if (kIOS18DebugLog) {
-            __weak UIVisualEffectView *weakView = header;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),dispatch_get_main_queue(), ^{
-                UIVisualEffectView *live = weakView;
-                if (!live.window) return;
-                NSMutableString *lines = [NSMutableString stringWithString:@"Spotlight tree\n"];
-                AGInspect(live.superview,0,lines);
-                IOS18DebugLog(lines);
-            });
-        }
     }
     IOS18SetContinuousCornerRadius(header, 16.0);
     IOS18SetContinuousCornerRadius(content, 16.0);
@@ -165,18 +154,6 @@ void IOS18InitSpotlightSearch(void) {
             [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note) {
                     ++AGEpoch;
-                    if (kIOS18DebugLog && [note.name isEqualToString:UIKeyboardDidChangeFrameNotification]) {
-                        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-                            if (![sc isKindOfClass:UIWindowScene.class]) continue;
-                            for (UIWindow *win in ((UIWindowScene *)sc).windows) {
-                                if ([NSStringFromClass(win.class) containsString:@"TextEffects"]) {
-                                    NSMutableString *lines = [NSMutableString stringWithString:@"Keyboard tree\n"];
-                                    AGInspect(win,0,lines);
-                                    IOS18DebugLog(lines);
-                                }
-                            }
-                        }
-                    }
                     for (UIView *surface in AGSurfaces.allObjects) {
                         if (!surface.window) continue;
                         UIView *target = surface;
