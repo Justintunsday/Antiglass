@@ -1,18 +1,7 @@
 #import "Common.h"
-typedef struct { CGFloat v[20]; } AGColourMatrix;
-@interface UIBlurEffect (AGKeyboardBlur)
-+ (instancetype)effectWithBlurRadius:(CGFloat)radius;
-@end
-@protocol AGMatrixEffects
-+ (id)colorEffectMatrix:(AGColourMatrix)m;
-@end
-
-static char AGKeyboardKey, AGGradientKey;
+static char AGGradientKey;
 static NSUInteger AGEpoch = 1;
 static NSHashTable<UIView *> *AGSurfaces;
-@interface UIVisualEffectView (AGKeyboardStyle)
-- (NSInteger)style;
-@end
 static BOOL AGEnabled(void) { return IOS18FeatOn(IOS18FeatHomeSearchLibrary); }
 static BOOL AGNeedsUpdate(UIView *view, const void *key) {
     NSUInteger stamp = (AGEpoch << 4) | (view.traitCollection.userInterfaceStyle << 1)
@@ -68,83 +57,6 @@ static void AGApplySearchEffects(UIVisualEffectView *header) {
     IOS18DebugLog(@"Spotlight: fallback search material");
 }
 
-// UIKBBackdropView transitionToStyle: in 22F76 UIKitCore. The input
-// assistant can have zero height until the keyboard changes mode.
-// Keep the system's key plane and geometry. Put the effect on the input
-// host so the iOS 26 mask on the inner backdrop never clips the material.
-static char AGPlaneKey;
-static void AGKeyboard(UIVisualEffectView *source) {
-    UIVisualEffectView *plane = objc_getAssociatedObject(source,&AGPlaneKey);
-    if (!AGEnabled() || CGRectIsEmpty(source.bounds) || !source.window) {
-        if (plane) {
-            [plane removeFromSuperview];
-            source.alpha = 1;
-        }
-        return;
-    }
-    UIView *host = source.superview;
-    while (host && ![host isKindOfClass:NSClassFromString(@"UIInputSetHostView")]) host = host.superview;
-    BOOL docked = host && [source isKindOfClass:NSClassFromString(@"UIKBBackdropView")] &&
-                  CGRectGetWidth(source.bounds) >= CGRectGetWidth(source.window.bounds)-1;
-    if (docked) {
-        if (!plane) {
-            plane = [[UIVisualEffectView alloc] initWithEffect:nil];
-            plane.userInteractionEnabled = NO;
-            plane.accessibilityElementsHidden = YES;
-            objc_setAssociatedObject(source,&AGPlaneKey,plane,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (plane.superview != host) [host insertSubview:plane atIndex:0];
-        CGRect rect = [source convertRect:source.bounds toView:host];
-        if (!CGRectEqualToRect(plane.frame,rect)) plane.frame = rect;
-        if (source.alpha != 0) source.alpha = 0;
-        if (IOS18ClassifyGlassEffect(source.effect)) source.effect = nil;
-    } else if (plane.superview) {
-        [plane removeFromSuperview];
-        source.alpha = 1;
-    }
-    UIVisualEffectView *view = docked ? plane : source;
-    BOOL dark = source.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    BOOL glass = IOS18ClassifyGlassEffect(view.effect) != 0;
-    BOOL dirty = AGNeedsUpdate(source,&AGKeyboardKey);
-    if (!dirty && !glass && (!docked || objc_getAssociatedObject(plane,&AGPlaneKey))) return;
-    if (docked && !objc_getAssociatedObject(plane,&AGPlaneKey)) objc_setAssociatedObject(plane,&AGPlaneKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
-    if (glass || reduced) view.effect = nil;
-    NSInteger style = [source respondsToSelector:@selector(style)] ? [source style] : -1;
-    BOOL bright = style == 0xf3e;
-    Class cls = NSClassFromString(@"UIColorEffect");
-    BOOL applied = NO;
-    if (!reduced && [view respondsToSelector:@selector(setBackgroundEffects:)] &&
-            [UIBlurEffect respondsToSelector:@selector(effectWithBlurRadius:)] &&
-            [cls respondsToSelector:@selector(colorEffectMatrix:)] &&
-            [cls respondsToSelector:@selector(colorEffectSaturate:)]) {
-        @try {
-            AGColourMatrix dim = {{.27,0,0,0,0,.27,0,0,0,0,.27,0,0,0,0,.27,.1679,.1679,.1679,.73}};
-            AGColourMatrix light = {{.1742,-.0998,-.0194,0,-.0509,.1252,-.0193,0,
-                -.0509,-.0998,.2057,0,0,0,0,1,.8625,.87,.885,0}};
-            AGColourMatrix standard = {{.1423,-.0977,-.019,0,-.0498,.0943,-.0189,0,
-                -.0498,-.0977,.1731,0,0,0,1,.7932,.8045,.8272,0}};
-            NSMethodSignature *sig = [cls methodSignatureForSelector:@selector(colorEffectMatrix:)];
-            NSUInteger size = 0;
-            if (sig.numberOfArguments == 3)
-                NSGetSizeAndAlignment([sig getArgumentTypeAtIndex:2], &size, NULL);
-            if (size == sizeof(AGColourMatrix)) {
-                id matrix = [(Class<AGMatrixEffects>)cls colorEffectMatrix:dark ? dim : (bright ? light : standard)];
-                id blur = [UIBlurEffect effectWithBlurRadius:(dark || bright) ? 20.0 : 30.0];
-                id sat = [(Class<AGSearchColourEffects>)cls colorEffectSaturate:1.8];
-                if (blur && matrix && sat) {
-                    [view setBackgroundEffects:dark ? @[blur,sat,matrix] : @[blur,matrix]];
-                    applied = YES;
-                }
-            }
-        } @catch (__unused NSException *exception) {}
-    }
-    if (!applied && !reduced) view.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
-    view.backgroundColor = reduced ? [UIColor colorWithWhite:dark ? .23 : .83 alpha:1] : UIColor.clearColor;
-    if (kIOS18DebugLog) IOS18DebugLog([NSString stringWithFormat:@"Spotlight keyboard %@ %@ matrix=%d dark=%d glass=%d style=%ld",
-        NSStringFromClass(view.class),NSStringFromCGRect(view.bounds),applied,dark,IOS18ClassifyGlassEffect(view.effect),(long)style]);
-}
-
 static void AGTransition(UIView *host) {
     if (!AGEnabled() || CGRectIsEmpty(host.bounds) || UIAccessibilityIsReduceTransparencyEnabled()) return;
     BOOL dark = host.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
@@ -177,31 +89,6 @@ static void AGTransition(UIView *host) {
     }
 }
 
-%group AGKB
-%hook UIKBBackdropView
-- (void)didMoveToWindow {
-    %orig;
-    UIVisualEffectView *source = (UIVisualEffectView *)self;
-    if (!source.window) {
-        UIVisualEffectView *plane = objc_getAssociatedObject(source,&AGPlaneKey);
-        [plane removeFromSuperview];
-        if (plane) source.alpha = 1;
-    } else [source setNeedsLayout];
-}
-- (void)layoutSubviews {
-    %orig;
-    AGKeyboard((UIVisualEffectView *)self);
-}
-%end
-%end
-%group AGAssistant
-%hook UIKBVisualEffectView
-- (void)layoutSubviews {
-    %orig;
-    AGKeyboard((UIVisualEffectView *)self);
-}
-%end
-%end
 %group AGTransitionGroup
 %hook SPUIDynamicKeyboardVisualEffectView
 - (void)layoutSubviews {
@@ -211,7 +98,23 @@ static void AGTransition(UIView *host) {
 %end
 %end
 
-static char AGHeaderStyleKey, AGClipKey;
+static char AGHeaderStyleKey;
+static void AGInspect(UIView *v, NSUInteger depth, NSMutableString *out) {
+    if (!v || depth > 9 || out.length > 6000) return;
+    [out appendFormat:@"%lu %@ %@ %.2f h%d r%.1f %@\n",(unsigned long)depth,NSStringFromClass(v.class),
+        NSStringFromCGRect(v.frame),v.alpha,v.hidden,v.layer.cornerRadius,
+        [v isKindOfClass:UIVisualEffectView.class] ? NSStringFromClass(((UIVisualEffectView *)v).effect.class) : @""];
+    for (UIView *child in v.subviews) AGInspect(child,depth+1,out);
+}
+static void AGKeepFieldVisible(UIVisualEffectView *header) {
+    UIView *content = header.contentView;
+    if (content.alpha < .99) content.alpha = 1;
+    for (UIView *v in content.subviews) {
+        if (![v isKindOfClass:UITextField.class]) continue;
+        if (v.alpha < .99) v.alpha = 1;
+    }
+}
+
 %group AGSpotlightSearch
 %hook SPUIHeaderBlurView
 - (void)layoutSubviews {
@@ -222,6 +125,16 @@ static char AGHeaderStyleKey, AGClipKey;
     if (!content) return;
     if (AGNeedsUpdate(header, &AGHeaderStyleKey) || IOS18ClassifyGlassEffect(header.effect)) {
         AGApplySearchEffects(header);
+        if (kIOS18DebugLog) {
+            __weak UIVisualEffectView *weakView = header;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),dispatch_get_main_queue(), ^{
+                UIVisualEffectView *live = weakView;
+                if (!live.window) return;
+                NSMutableString *lines = [NSMutableString stringWithString:@"Spotlight tree\n"];
+                AGInspect(live.superview,0,lines);
+                IOS18DebugLog(lines);
+            });
+        }
     }
     IOS18SetContinuousCornerRadius(header, 16.0);
     IOS18SetContinuousCornerRadius(content, 16.0);
@@ -232,40 +145,18 @@ static char AGHeaderStyleKey, AGClipKey;
         UIColor *tint = [UIColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.10 : 0.04];
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
-    // 23G90 still composites a specular stroke. Clip only the perimeter,
-    // leaving the 48 pt input frame and keyboard hit targets unchanged.
-    CALayer *clip = objc_getAssociatedObject(header, &AGClipKey);
-    if (!clip) {
-        clip = [CALayer layer];
-        clip.backgroundColor = UIColor.blackColor.CGColor;
-        clip.cornerCurve = kCACornerCurveContinuous;
-        clip.cornerRadius = 16.0;
-        objc_setAssociatedObject(header, &AGClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGRect inner = CGRectInset(header.bounds, 1.25, 1.25);
-    if (header.layer.mask != clip || !CGRectEqualToRect(clip.frame, inner)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        clip.frame = inner;
-        header.layer.mask = clip;
-        [CATransaction commit];
-    }
+    AGKeepFieldVisible(header);
+
 }
 %end
 %end
 
 void IOS18InitSpotlightSearch(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (kIOS18DebugLog) IOS18DebugLog([NSString stringWithFormat:@"Spotlight compatibility=%d",
+             [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue]]);
         AGSurfaces = [NSHashTable weakObjectsHashTable];
-        Class kb = NSClassFromString(@"UIKBBackdropView");
-        Class assistant = NSClassFromString(@"UIKBVisualEffectView");
         Class transition = NSClassFromString(@"SPUIDynamicKeyboardVisualEffectView");
-        if ([kb isSubclassOfClass:UIVisualEffectView.class]) {
-            %init(AGKB, UIKBBackdropView=kb);
-        }
-        if ([assistant isSubclassOfClass:UIVisualEffectView.class] && ![assistant isSubclassOfClass:kb]) {
-            %init(AGAssistant, UIKBVisualEffectView=assistant);
-        }
         if ([transition isSubclassOfClass:UIView.class]) {
             %init(AGTransitionGroup, SPUIDynamicKeyboardVisualEffectView=transition);
         }
@@ -274,6 +165,18 @@ void IOS18InitSpotlightSearch(void) {
             [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note) {
                     ++AGEpoch;
+                    if (kIOS18DebugLog && [note.name isEqualToString:UIKeyboardDidChangeFrameNotification]) {
+                        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+                            if (![sc isKindOfClass:UIWindowScene.class]) continue;
+                            for (UIWindow *win in ((UIWindowScene *)sc).windows) {
+                                if ([NSStringFromClass(win.class) containsString:@"TextEffects"]) {
+                                    NSMutableString *lines = [NSMutableString stringWithString:@"Keyboard tree\n"];
+                                    AGInspect(win,0,lines);
+                                    IOS18DebugLog(lines);
+                                }
+                            }
+                        }
+                    }
                     for (UIView *surface in AGSurfaces.allObjects) {
                         if (!surface.window) continue;
                         UIView *target = surface;
