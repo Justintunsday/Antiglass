@@ -11,13 +11,24 @@ on:
       - 'tools/test_icon_cache.m'
       - '.github/workflows/build-tweak.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS build host
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+
+permissions:
+  contents: read
 
 jobs:
   build-debs:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || 'macos-15' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compare icon mask bounds with the reference scan
         run: |
@@ -42,7 +53,13 @@ jobs:
       - name: Install prebuilt ldid (no slow Homebrew source builds)
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL -o "$HOME/.local/bin/ldid" https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          case "$RUNNER_ARCH" in
+            ARM64) arch=arm64; sha=99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df ;;
+            X64) arch=x86_64; sha=d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6 ;;
+            *) echo "Unsupported runner: $RUNNER_ARCH"; exit 1 ;;
+          esac
+          curl --retry 3 -fsSL -o "$HOME/.local/bin/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_$arch"
+          echo "$sha  $HOME/.local/bin/ldid" | shasum -a 256 -c -
           chmod +x "$HOME/.local/bin/ldid"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -149,14 +166,14 @@ jobs:
           ls -lh "$RUNNER_TEMP/out-roothide/" "$RUNNER_TEMP/out-rootless/"
 
       - name: Upload RootHide .deb artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: IOS18ClassicUI-roothide-deb
           path: ${{ runner.temp }}/out-roothide/*.deb
           if-no-files-found: error
 
       - name: Upload Rootless .deb artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: IOS18ClassicUI-rootless-deb
           path: ${{ runner.temp }}/out-rootless/*.deb
