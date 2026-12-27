@@ -15,10 +15,7 @@
 #import <substrate.h>
 #import <sys/stat.h>
 
-BOOL kIOS18RollbackEnabled = YES;
-uint32_t kIOS18FeatureMask = IOS18FeatDefaultMask;
-BOOL kIOS18DebugLog = NO;
-BOOL kIOS18AdaptiveBlur = YES;
+_Atomic(uint32_t) kIOS18FeatureMask = IOS18FeatDefaultMask;
 BOOL kIsSystemShellProcess = NO;
 BOOL kIsPosterProcess = NO;
 BOOL kIsSpotlightProcess = NO;
@@ -28,16 +25,8 @@ IOS18ProcessKind kIOS18ProcKind = IOS18ProcOther;
 // ============================================================================
 // Shared Low-Overhead Runtime Helpers
 // ============================================================================
-BOOL IOS18FlagExists(const char *key) {
-    if (!key || !*key) return NO;
-    char path[128];
-    int n = snprintf(path, sizeof(path), "/private/var/tmp/ios18spec.%s", key);
-    if (n <= 0 || (size_t)n >= sizeof(path)) return NO;
-    return access(path, F_OK) == 0;
-}
-
 void IOS18DebugLog(NSString *line) {
-    if (!kIOS18DebugLog || !line.length) return;
+    if (!IOS18FeatOn(IOS18FeatDebugLog) || !line.length) return;
     static NSString *sLogPath = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -179,7 +168,8 @@ void IOS18FrostedBackdropInRect(UIView *hostView, CGRect frame, CGFloat cornerRa
             sMTCls = NSClassFromString(@"MTMaterialView");
             sMTHasRecipe = sMTCls && [sMTCls respondsToSelector:@selector(materialViewWithRecipe:)];
         });
-        if (!kIOS18AdaptiveBlur && sMTHasRecipe) {
+        BOOL legacyBlur = IOS18FeatOn(IOS18FeatLegacyBlur);
+        if (legacyBlur && sMTHasRecipe) {
             MTMaterialView *mt = [sMTCls materialViewWithRecipe:19];
             if ([mt respondsToSelector:@selector(setBlurEnabled:)]) [mt setBlurEnabled:YES];
             if ([mt respondsToSelector:@selector(setWeighting:)]) mt.weighting = 1.0;
@@ -189,7 +179,7 @@ void IOS18FrostedBackdropInRect(UIView *hostView, CGRect frame, CGFloat cornerRa
         if (!classicBlur) {
             UIBlurEffect *blur = [UIBlurEffect effectWithStyle:style];
             UIVisualEffectView *vev = [[UIVisualEffectView alloc] initWithEffect:blur];
-            if (!kIOS18AdaptiveBlur) {
+            if (legacyBlur) {
                 vev.contentView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:whiteAlpha];
             }
             classicBlur = vev;
@@ -266,29 +256,30 @@ static BOOL hook_UISolariumEnabled(void) {
 
 static BOOL (*orig_os_feature_enabled_impl)(const char *domain, const char *feature);
 static BOOL hook_os_feature_enabled_impl(const char *domain, const char *feature) {
-    if (kIOS18RollbackEnabled && feature) {
-        if ((kIOS18FeatureMask & IOS18FeatGlobalCompat) && IOS18FeatureIsGlassName(feature)) {
+    uint32_t mask = IOS18RuntimeFeatureMask();
+    if (mask && feature) {
+        if ((mask & IOS18FeatGlobalCompat) && IOS18FeatureIsGlassName(feature)) {
             return NO;
         }
         if (domain) {
             switch (kIOS18ProcKind) {
                 case IOS18ProcSpringBoard:
                 case IOS18ProcPoster:
-                    if ((kIOS18FeatureMask & IOS18FeatLockPasscode) &&
+                    if ((mask & IOS18FeatLockPasscode) &&
                         domain[0] == 'S' && strcmp(domain, "SpringBoard") == 0 &&
                         (strcmp(feature, "SUTU") == 0 || strcmp(feature, "Prism") == 0)) {
                         return NO;
                     }
                     break;
                 case IOS18ProcPhone:
-                    if ((kIOS18FeatureMask & IOS18FeatAppPhone) &&
+                    if ((mask & IOS18FeatAppPhone) &&
                         domain[0] == 'T' && strcmp(domain, "TelephonyUtilities") == 0 &&
                         strcmp(feature, "PhoneClassicNewFavorites") == 0) {
                         return NO;
                     }
                     break;
                 case IOS18ProcSafari:
-                    if ((kIOS18FeatureMask & IOS18FeatAppSafari) &&
+                    if ((mask & IOS18FeatAppSafari) &&
                         domain[0] == 'S' && strcmp(domain, "Safari") == 0 &&
                         (strcmp(feature, "slm") == 0 ||
                          strcmp(feature, "ctb") == 0 ||
@@ -297,7 +288,7 @@ static BOOL hook_os_feature_enabled_impl(const char *domain, const char *feature
                     }
                     break;
                 case IOS18ProcMusic:
-                    if ((kIOS18FeatureMask & IOS18FeatAppMusic) && domain[0] == 'M') {
+                    if ((mask & IOS18FeatAppMusic) && domain[0] == 'M') {
                         if (strcmp(domain, "Music") == 0) {
                             if (strcmp(feature, "bilby") == 0 ||
                                 strcmp(feature, "joe") == 0 ||
@@ -566,14 +557,6 @@ static void IOS18TriggerCleanRespring(void) {
     });
 }
 
-static void IOS18ReloadRuntimePrefs(void) {
-    uint32_t mask = IOS18LoadFeatureMask(NO);
-    kIOS18FeatureMask = mask;
-    kIOS18RollbackEnabled = mask != IOS18FeatNone;
-    kIOS18DebugLog = (mask & IOS18FeatDebugLog) != 0;
-    kIOS18AdaptiveBlur = (mask & IOS18FeatLegacyBlur) == 0;
-}
-
 // ============================================================================
 // 4. Constructor
 // ============================================================================
@@ -581,9 +564,8 @@ extern void IOS18InitSpotlightSearch(void);
 extern void AGInstallGlassSettings(void);
 %ctor {
     @autoreleasepool {
-        if (IOS18FlagExists("disable")) {
-            kIOS18RollbackEnabled = NO;
-            kIOS18FeatureMask = IOS18FeatNone;
+        if (IOS18PrefsFlagFileExists("disable")) {
+            atomic_store_explicit(&kIOS18FeatureMask, IOS18FeatNone, memory_order_relaxed);
             return;
         }
 
@@ -630,10 +612,11 @@ extern void AGInstallGlassSettings(void);
             kIOS18ProcKind = IOS18ProcMusic;
         }
 
-        IOS18ReloadRuntimePrefs();
+        uint32_t initialMask = IOS18ReadPrefsMask(NO);
+        atomic_store_explicit(&kIOS18FeatureMask, initialMask, memory_order_relaxed);
         // Only SpringBoard has work to do without installed UI hooks:
         // it must keep the preferences mirror and respring controls live.
-        if (!kIOS18RollbackEnabled && !kIsSystemShellProcess) return;
+        if (!initialMask && !kIsSystemShellProcess) return;
 
         static int sPrefsToken = 0;
         notify_register_dispatch(kIOS18PrefsChangedNotify,
@@ -642,10 +625,10 @@ extern void AGInstallGlassSettings(void);
                                  ^(int token) {
             (void)token;
             if (kIsSystemShellProcess) IOS18SyncPrefsMirror();
-            IOS18ReloadRuntimePrefs();
+            atomic_store_explicit(&kIOS18FeatureMask, IOS18LoadFeatureMask(NO), memory_order_relaxed);
         });
 
-        if (!kIOS18RollbackEnabled) {
+        if (!initialMask) {
             return;
         }
 
@@ -656,11 +639,11 @@ extern void AGInstallGlassSettings(void);
                             (kIOS18ProcKind == IOS18ProcIconServicesAgent);
 
         if (!kIsSpotlightProcess) {
-            BOOL needFF = (kIOS18FeatureMask & IOS18FeatGlobalCompat) != 0 ||
-                          ((kIsSystemShellProcess || kIsPosterProcess) && (kIOS18FeatureMask & IOS18FeatLockPasscode)) ||
-                          (kIOS18ProcKind == IOS18ProcPhone && (kIOS18FeatureMask & IOS18FeatAppPhone)) ||
-                          (kIOS18ProcKind == IOS18ProcSafari && (kIOS18FeatureMask & IOS18FeatAppSafari)) ||
-                          (kIOS18ProcKind == IOS18ProcMusic && (kIOS18FeatureMask & IOS18FeatAppMusic));
+            BOOL needFF = (initialMask & IOS18FeatGlobalCompat) != 0 ||
+                          ((kIsSystemShellProcess || kIsPosterProcess) && (initialMask & IOS18FeatLockPasscode)) ||
+                          (kIOS18ProcKind == IOS18ProcPhone && (initialMask & IOS18FeatAppPhone)) ||
+                          (kIOS18ProcKind == IOS18ProcSafari && (initialMask & IOS18FeatAppSafari)) ||
+                          (kIOS18ProcKind == IOS18ProcMusic && (initialMask & IOS18FeatAppMusic));
             if (needFF) {
                 void *ffSym = dlsym(RTLD_DEFAULT, "_os_feature_enabled_impl");
                 if (ffSym) {
@@ -669,12 +652,12 @@ extern void AGInstallGlassSettings(void);
                                    (void **)&orig_os_feature_enabled_impl);
                 }
             }
-            if (kIOS18FeatureMask & IOS18FeatVisualEffects) {
+            if (initialMask & IOS18FeatVisualEffects) {
                 %init(GlassVisualEffectHooks);
             }
         }
 
-        if (!kSkipCompatDesign && (kIOS18FeatureMask & IOS18FeatGlobalCompat)) {
+        if (!kSkipCompatDesign && (initialMask & IOS18FeatGlobalCompat)) {
             MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey,
                            (void *)hook_CFBundleGetValueForInfoDictionaryKey,
                            (void **)&orig_CFBundleGetValueForInfoDictionaryKey);
@@ -692,53 +675,53 @@ extern void AGInstallGlassSettings(void);
 
         switch (kIOS18ProcKind) {
             case IOS18ProcSpringBoard: {
-                if (kIOS18FeatureMask & IOS18FeatClassicSystemIcons) {
+                if (initialMask & IOS18FeatClassicSystemIcons) {
                     IOS18SyncClassicIconsToSandboxMirror();
                 }
-                if (kIOS18FeatureMask & IOS18FeatIconPipelineMask) {
+                if (initialMask & IOS18FeatIconPipelineMask) {
                     IOS18InitIconGlassOff();
                 }
-                if (kIOS18FeatureMask & (IOS18FeatHomeDock | IOS18FeatHomeFolders |
+                if (initialMask & (IOS18FeatHomeDock | IOS18FeatHomeFolders |
                                          IOS18FeatHomeSearchLibrary | IOS18FeatHomeWidgetsClock |
                                          IOS18FeatClassicAppZoom | IOS18FeatIconPipelineMask)) {
                     IOS18InitSpringBoardHome();
                 }
-                if (kIOS18FeatureMask & IOS18FeatControlCenter) {
+                if (initialMask & IOS18FeatControlCenter) {
                     IOS18InitControlCenter();
                 }
-                if (kIOS18FeatureMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
+                if (initialMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
                     IOS18InitCoverSheetPoster();
                 }
-                if (kIOS18FeatureMask & (IOS18FeatLockPasscode | IOS18FeatNotifPlayer)) {
+                if (initialMask & (IOS18FeatLockPasscode | IOS18FeatNotifPlayer)) {
                     IOS18InitSpringBoardCoverSheet();
                 }
                 break;
             }
             case IOS18ProcSpotlight:
-                if (kIOS18FeatureMask & IOS18FeatHomeSearchLibrary) IOS18InitSpotlightSearch();
-                if (kIOS18FeatureMask & IOS18FeatIconPipelineMask) {
+                if (initialMask & IOS18FeatHomeSearchLibrary) IOS18InitSpotlightSearch();
+                if (initialMask & IOS18FeatIconPipelineMask) {
                     IOS18InitIconGlassOff();
                 }
                 break;
             case IOS18ProcPoster:
-                if (kIOS18FeatureMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
+                if (initialMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
                     IOS18InitCoverSheetPoster();
                 }
                 break;
             case IOS18ProcPhone:
-                if (kIOS18FeatureMask & IOS18FeatAppPhone) IOS18InitPhoneClassic();
+                if (initialMask & IOS18FeatAppPhone) IOS18InitPhoneClassic();
                 break;
             case IOS18ProcCalculator:
-                if (kIOS18FeatureMask & IOS18FeatAppCalculator) IOS18InitCalculatorClassic();
+                if (initialMask & IOS18FeatAppCalculator) IOS18InitCalculatorClassic();
                 break;
             case IOS18ProcSafari:
-                if (kIOS18FeatureMask & IOS18FeatAppSafari) IOS18InitSafariClassic();
+                if (initialMask & IOS18FeatAppSafari) IOS18InitSafariClassic();
                 break;
             case IOS18ProcMusic:
-                if (kIOS18FeatureMask & IOS18FeatAppMusic) IOS18InitMusicClassic();
+                if (initialMask & IOS18FeatAppMusic) IOS18InitMusicClassic();
                 break;
             default:
-                if ((kIOS18FeatureMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) &&
+                if ((initialMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) &&
                     (NSClassFromString(@"PREditorRootViewController") != nil ||
                      NSClassFromString(@"CSProminentTimeView") != nil)) {
                     IOS18InitCoverSheetPoster();
@@ -746,9 +729,9 @@ extern void AGInstallGlassSettings(void);
                 break;
         }
 
-        if (kIOS18DebugLog) {
+        if (initialMask & IOS18FeatDebugLog) {
             IOS18DebugLog([NSString stringWithFormat:@"v0.1 loaded in %@ (pid=%d, kind=%u, mask=0x%06x)",
-                           procName, getpid(), (unsigned)kIOS18ProcKind, kIOS18FeatureMask]);
+                           procName, getpid(), (unsigned)kIOS18ProcKind, initialMask]);
         }
     }
 }

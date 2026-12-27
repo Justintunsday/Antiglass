@@ -160,11 +160,9 @@ static inline void IOS18RefreshIconCaches(void) {
     notify_post(kIOS18RefreshSBNotify);
 }
 
-// Load preferences once into a single uint32_t bitmask.
-// Returns 0 when disabled via /private/var/tmp/ios18spec.disable or master switch enabled=NO.
-static inline uint32_t IOS18LoadFeatureMask(BOOL iconsOnly) {
-    if (IOS18PrefsFlagFileExists("disable")) return IOS18FeatNone;
-
+// The UI constructor checks the disable file before touching any settings
+// or installing callbacks. Do not repeat that file lookup on its first load.
+static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
     NSDictionary *dict = nil;
     if (access(kIOS18PrefsCanonicalPath.fileSystemRepresentation, R_OK) == 0) {
         dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath];
@@ -203,4 +201,8 @@ static inline uint32_t IOS18LoadFeatureMask(BOOL iconsOnly) {
         m |= IOS18FeatLegacyBlur;
     }
     return m;
+}
+
+static inline uint32_t IOS18LoadFeatureMask(BOOL iconsOnly) {
+    return IOS18PrefsFlagFileExists("disable") ? IOS18FeatNone : IOS18ReadPrefsMask(iconsOnly);
 }

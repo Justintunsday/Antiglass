@@ -627,7 +627,8 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     %orig(grouping, style);
 }
 - (void)sbh_createGlassGroupInForeground:(BOOL)foreground {
-    if (kIOS18RollbackEnabled) {
+    uint32_t mask = IOS18RuntimeFeatureMask();
+    if (mask & (IOS18FeatHomeSearchLibrary | IOS18FeatHomeFolders)) {
         static Class sSB = Nil, sSTF = Nil, sClip = Nil;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
@@ -635,11 +636,11 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
             sSTF = NSClassFromString(@"SBHSearchTextField");
             sClip = NSClassFromString(@"SBFloatyFolderBackgroundClipView");
         });
-        if (IOS18FeatOn(IOS18FeatHomeSearchLibrary) &&
+        if ((mask & IOS18FeatHomeSearchLibrary) &&
             ((sSB && [self isKindOfClass:sSB]) || (sSTF && [self isKindOfClass:sSTF]))) {
             return;
         }
-        if (IOS18FeatOn(IOS18FeatHomeFolders) && sClip && [self isKindOfClass:sClip]) {
+        if ((mask & IOS18FeatHomeFolders) && sClip && [self isKindOfClass:sClip]) {
             return;
         }
     }
@@ -809,7 +810,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     if (IOS18FeatOn(IOS18FeatHomeDock)) {
         UIView *bg = [self backgroundView];
         if (bg) {
-            UIUserInterfaceStyle style = kIOS18AdaptiveBlur ? UIUserInterfaceStyleUnspecified : UIUserInterfaceStyleLight;
+            UIUserInterfaceStyle style = IOS18FeatOn(IOS18FeatLegacyBlur) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleUnspecified;
             if (bg.overrideUserInterfaceStyle != style) bg.overrideUserInterfaceStyle = style;
             IOS18ApplyClassicFrostedContainer(bg, NO);
         }
@@ -822,7 +823,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     if (!IOS18FeatOn(IOS18FeatHomeDock)) return;
     UIView *bg = [self backgroundView];
     if (bg) {
-        UIUserInterfaceStyle style = kIOS18AdaptiveBlur ? UIUserInterfaceStyleUnspecified : UIUserInterfaceStyleLight;
+        UIUserInterfaceStyle style = IOS18FeatOn(IOS18FeatLegacyBlur) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleUnspecified;
         if (bg.overrideUserInterfaceStyle != style) bg.overrideUserInterfaceStyle = style;
         IOS18ApplyClassicFrostedContainer(bg, NO);
     }
@@ -1287,7 +1288,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 - (id)initWithBackgroundView:(UIView *)bgView podIconView:(UIView *)podIconView {
     if (IOS18FeatOn(IOS18FeatHomeSearchLibrary) && bgView) {
         bgView.backgroundColor = [UIColor clearColor];
-        if (!kIOS18AdaptiveBlur) bgView.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+        if (IOS18FeatOn(IOS18FeatLegacyBlur)) bgView.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     }
     return %orig(bgView, podIconView);
 }
@@ -1302,7 +1303,8 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 
 %hook SBHLibraryCategoryPodBackgroundView
 + (id)visualStyleSetNameForUserInterfaceStyle:(long long)style {
-    return %orig(IOS18FeatOn(IOS18FeatHomeSearchLibrary) && !kIOS18AdaptiveBlur ? 1 : style);
+    uint32_t required = IOS18FeatHomeSearchLibrary | IOS18FeatLegacyBlur;
+    return %orig((IOS18RuntimeFeatureMask() & required) == required ? 1 : style);
 }
 %end
 
