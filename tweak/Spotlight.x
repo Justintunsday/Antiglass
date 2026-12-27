@@ -114,6 +114,28 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     }
 }
 
+static __weak UIView *AGEmojiButton;
+%group AGSpotlightInput
+%hook UIWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    UIView *button = AGEmojiButton;
+    if (!button || !AGEnabled() || button.window != (UIWindow *)self || !event) return hit;
+    CGPoint p = [button convertPoint:point fromView:(UIWindow *)self];
+    if (fabs(p.x - CGRectGetMidX(button.bounds)) > 23 ||
+        fabs(p.y - CGRectGetMidY(button.bounds)) > 23) return hit;
+    if (kIOS18DebugLog) IOS18DebugLog([NSString stringWithFormat:@"AGDock hit %@ button %@ enabled %d",
+        NSStringFromClass(hit.class),NSStringFromCGRect(button.bounds),button.userInteractionEnabled]);
+    if ([hit isDescendantOfView:button]) return hit;
+    for (UIView *v = button; v; v = v.superview) {
+        if (v.hidden || v.alpha < .01 || !v.userInteractionEnabled) return hit;
+        if (hit == v && v != (UIWindow *)self)
+            return [button hitTest:p withEvent:event] ?: hit;
+    }
+    return hit;
+}
+%end
+%end
 %group AGSpotlightDock
 %hook UIKeyboardDockView
 - (void)layoutSubviews {
@@ -124,6 +146,12 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     for (UIView *button in dock.subviews) {
         if (![button isKindOfClass:NSClassFromString(@"UIKeyboardDockItemButton")]) continue;
         CGPoint p = button.center;
+        if (p.x < width/2) AGEmojiButton = button;
+        if (kIOS18DebugLog && dock.window && p.x < width/2)
+            IOS18DebugLog([NSString stringWithFormat:@"AGDock %@ %@ %@ %@ %@",
+                NSStringFromClass(dock.window.class), NSStringFromClass(dock.superview.class),
+                NSStringFromCGRect(dock.frame), NSStringFromCGRect(button.frame),
+                NSStringFromClass([button isKindOfClass:UIControl.class] ? ((UIControl *)button).allTargets.anyObject.class : Nil)]);
         if (p.x < 24 || p.x > width - 24)
             button.center = CGPointMake(p.x < width/2 ? 40 : width - 40, p.y);
     }
@@ -211,6 +239,7 @@ void IOS18InitSpotlightSearch(void) {
         }
         Class dock = NSClassFromString(@"UIKeyboardDockView");
         if ([dock isSubclassOfClass:UIView.class]) {
+            %init(AGSpotlightInput);
             %init(AGSpotlightDock, UIKeyboardDockView=dock);
         }
         Class header = NSClassFromString(@"SPUIHeaderBlurView");
