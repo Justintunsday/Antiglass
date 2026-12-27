@@ -151,7 +151,7 @@ static __weak UIView *AGEmojiButton;
             IOS18DebugLog([NSString stringWithFormat:@"AGDock %@ %@ %@ %@ %@",
                 NSStringFromClass(dock.window.class), NSStringFromClass(dock.superview.class),
                 NSStringFromCGRect(dock.frame), NSStringFromCGRect(button.frame),
-                NSStringFromClass([button isKindOfClass:UIControl.class] ? ((UIControl *)button).allTargets.anyObject.class : Nil)]);
+                NSStringFromClass([button isKindOfClass:UIControl.class] ? [((UIControl *)button).allTargets.anyObject class] : Nil)]);
         if (p.x < 24 || p.x > width - 24)
             button.center = CGPointMake(p.x < width/2 ? 40 : width - 40, p.y);
     }
