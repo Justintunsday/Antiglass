@@ -44,9 +44,11 @@
 #import <math.h>
 #import <string.h>
 #import <stdatomic.h>
+#import <time.h>
 
 #import "FlatStack.h"
 #import "IconBevel.h"
+#import "IconIndex.h"
 #import "Prefs.h"
 
 // Background preference callbacks and concurrent image requests share one
@@ -111,114 +113,50 @@ static BOOL IOS18IsIconServicesAgentActive(void) {
 }
 
 // ----------------------------------------------------------------------------
-// Sandbox-safe resolution & O(1) indexed bundle-ID sets of classic system icons
-// (Eliminates all per-app access() syscalls for 3rd-party bundle identifiers)
-// ----------------------------------------------------------------------------
+// Sandbox-safe lookup of prebuilt light and dark paths. A failed probe is
+// retried on demand after two seconds. No timer runs while the app is idle.
 static os_unfair_lock sIconsIndexLock = OS_UNFAIR_LOCK_INIT;
-static NSString *sIndexedIconsDir = nil;
-static NSSet<NSString *> *sLightIconIDs = nil;
-static NSSet<NSString *> *sDarkIconIDs = nil;
-static CFAbsoluteTime sLastDirProbe = 0;
+static IOS18ClassicIconIndex *sIconsIndex;
+static uint64_t sNextDirProbe;
 
 static void IOS18InvalidateClassicIconsIndex(void) {
     os_unfair_lock_lock(&sIconsIndexLock);
-    sIndexedIconsDir = nil;
-    sLightIconIDs = nil;
-    sDarkIconIDs = nil;
-    sLastDirProbe = 0;
+    sIconsIndex = nil;
+    sNextDirProbe = 0;
     os_unfair_lock_unlock(&sIconsIndexLock);
 }
 
-static BOOL IOS18DirHasClassicIcons(NSString *dir) {
-    if (!dir.length) return NO;
-    NSString *probe = [dir stringByAppendingPathComponent:@"com.apple.Preferences.png"];
-    if (access(probe.fileSystemRepresentation, R_OK) == 0) return YES;
-    NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
-    for (NSString *e in entries) {
-        if ([e hasSuffix:@".png"]) {
-            NSString *full = [dir stringByAppendingPathComponent:e];
-            if (access(full.fileSystemRepresentation, R_OK) == 0) return YES;
+static NSArray<NSString *> *IOS18IconDirectories(void) {
+    static NSArray<NSString *> *directories;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableOrderedSet<NSString *> *candidates = [NSMutableOrderedSet orderedSetWithCapacity:5];
+        Dl_info info;
+        if (dladdr((const void *)IOS18ISLog, &info) && info.dli_fname) {
+            NSString *root = [NSString stringWithUTF8String:info.dli_fname];
+            for (int i = 0; i < 4; ++i) root = root.stringByDeletingLastPathComponent;
+            if (root.length > 1) {
+                [candidates addObject:[root stringByAppendingPathComponent:@"Library/Application Support/IOS18ClassicUI/Icons"]];
+            }
         }
-    }
-    return NO;
+        [candidates addObject:kIOS18SandboxIconsDir];
+        [candidates addObject:@"/var/jb/Library/Application Support/IOS18ClassicUI/Icons"];
+        [candidates addObject:@"/Library/Application Support/IOS18ClassicUI/Icons"];
+        [candidates addObject:@"/var/mobile/Library/IOS18Icons"];
+        directories = candidates.array;
+    });
+    return directories;
 }
 
-static void IOS18EnsureClassicIconsIndexLocked(void) {
-    if (sIndexedIconsDir) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (sLastDirProbe > 0 && (now - sLastDirProbe) < 2.0) return;
-    sLastDirProbe = now;
-
-    NSMutableArray<NSString *> *cands = [NSMutableArray arrayWithCapacity:5];
-    Dl_info info;
-    if (dladdr((const void *)IOS18ISLog, &info) && info.dli_fname) {
-        NSString *dylibPath = [NSString stringWithUTF8String:info.dli_fname];
-        NSString *root = [[[[dylibPath stringByDeletingLastPathComponent]
-            stringByDeletingLastPathComponent]
-            stringByDeletingLastPathComponent]
-            stringByDeletingLastPathComponent];
-        if (root.length > 1) {
-            [cands addObject:[root stringByAppendingPathComponent:@"Library/Application Support/IOS18ClassicUI/Icons"]];
-        }
-    }
-    [cands addObject:kIOS18SandboxIconsDir];
-    [cands addObject:@"/var/jb/Library/Application Support/IOS18ClassicUI/Icons"];
-    [cands addObject:@"/Library/Application Support/IOS18ClassicUI/Icons"];
-    [cands addObject:@"/var/mobile/Library/IOS18Icons"];
-
-    NSString *found = nil;
-    for (NSString *cand in cands) {
-        if (IOS18DirHasClassicIcons(cand)) {
-            found = [cand copy];
-            break;
-        }
-    }
-    if (!found) return;
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableSet<NSString *> *light = [NSMutableSet setWithCapacity:48];
-    for (NSString *e in [fm contentsOfDirectoryAtPath:found error:nil]) {
-        if (e.length > 4 && [e hasSuffix:@".png"]) {
-            [light addObject:[e substringToIndex:e.length - 4]];
-        }
-    }
-    NSMutableSet<NSString *> *dark = [NSMutableSet setWithCapacity:48];
-    NSString *darkDir = [found stringByAppendingPathComponent:@"dark"];
-    for (NSString *e in [fm contentsOfDirectoryAtPath:darkDir error:nil]) {
-        if (e.length > 4 && [e hasSuffix:@".png"]) {
-            [dark addObject:[e substringToIndex:e.length - 4]];
-        }
-    }
-    sIndexedIconsDir = found;
-    sLightIconIDs = [light copy];
-    sDarkIconIDs = [dark copy];
-}
-
-static NSString *IOS18ClassicIconsDir(void) {
+static IOS18ClassicIconIndex *IOS18CurrentClassicIcons(void) {
     os_unfair_lock_lock(&sIconsIndexLock);
-    IOS18EnsureClassicIconsIndexLocked();
-    NSString *dir = sIndexedIconsDir;
+    if (!sIconsIndex && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= sNextDirProbe) {
+        sIconsIndex = [IOS18ClassicIconIndex indexForDirectories:IOS18IconDirectories()];
+        if (!sIconsIndex) sNextDirProbe = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 2 * NSEC_PER_SEC;
+    }
+    IOS18ClassicIconIndex *snapshot = sIconsIndex;
     os_unfair_lock_unlock(&sIconsIndexLock);
-    return dir;
-}
-
-static NSString *IOS18IconsSignature(NSString *dir) {
-    if (!dir.length) return @"none";
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *light = [fm contentsOfDirectoryAtPath:dir error:nil];
-    NSUInteger lCount = 0;
-    for (NSString *f in light) {
-        if ([f hasSuffix:@".png"]) lCount++;
-    }
-    NSString *darkDir = [dir stringByAppendingPathComponent:@"dark"];
-    NSArray<NSString *> *dark = [fm contentsOfDirectoryAtPath:darkDir error:nil];
-    NSUInteger dCount = 0;
-    for (NSString *f in dark) {
-        if ([f hasSuffix:@".png"]) dCount++;
-    }
-    struct stat st;
-    long long mtime = (stat(dir.fileSystemRepresentation, &st) == 0) ? (long long)st.st_mtime : 0;
-    return [NSString stringWithFormat:@"%lu:%lu:%lld", (unsigned long)lCount, (unsigned long)dCount, mtime];
+    return snapshot;
 }
 
 // ----------------------------------------------------------------------------
@@ -251,7 +189,7 @@ static NSString *IOS18CacheStampForCurrentState(void) {
     if (iconBits == 0) {
         return [NSString stringWithFormat:@"antiglass:%@:r3:off", kIOS18PackageVersion];
     }
-    NSString *sig = (iconBits & IOS18FeatClassicSystemIcons) ? IOS18IconsSignature(IOS18ClassicIconsDir()) : @"nosys";
+    NSString *sig = (iconBits & IOS18FeatClassicSystemIcons) ? (IOS18CurrentClassicIcons().signature ?: @"none") : @"nosys";
     return [NSString stringWithFormat:@"antiglass:%@:r3:m%02x:%@", kIOS18PackageVersion, (unsigned)(iconBits >> 2), sig];
 }
 
@@ -527,6 +465,7 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 }
 
 @interface IOS18ClassicAppIconResource : NSObject
+@property (nonatomic, strong) NSObject *indexToken;
 @property (nonatomic, copy)   NSString *bundleIdentifier;
 @property (nonatomic, copy)   NSString *lightPath;
 @property (nonatomic, copy)   NSString *darkPath;
@@ -625,26 +564,19 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 
 @end
 
-static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(NSString *bid) {
-    if (!IOS18ISFeatOn(IOS18FeatClassicSystemIcons) || !bid.length) return nil;
-    // Keep Calendar dynamic across every surface
-    if ([bid isEqualToString:@"com.apple.mobilecal"]) return nil;
-
-    os_unfair_lock_lock(&sIconsIndexLock);
-    IOS18EnsureClassicIconsIndexLocked();
-    NSString *dir = sIndexedIconsDir;
-    BOOL hasLight = [sLightIconIDs containsObject:bid];
-    BOOL hasDark  = [sDarkIconIDs containsObject:bid];
-    os_unfair_lock_unlock(&sIconsIndexLock);
-
-    if (!dir.length || (!hasLight && !hasDark)) return nil;
+static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(IOS18ClassicIconIndex *index, NSString *bid) {
+    // Keep Calendar dynamic across every surface.
+    if (!index || !bid.length || [bid isEqualToString:@"com.apple.mobilecal"]) return nil;
+    NSString *light = index.lightPaths[bid];
+    NSString *dark = index.darkPaths[bid];
+    if (!light && !dark) return nil;
 
     IOS18ClassicAppIconResource *res = [[IOS18ClassicAppIconResource alloc] init];
+    res.indexToken = index.token;
     res.bundleIdentifier = bid;
-    res.lightPath = hasLight ? [dir stringByAppendingPathComponent:[bid stringByAppendingString:@".png"]] : nil;
-    res.darkPath  = hasDark  ? [[dir stringByAppendingPathComponent:@"dark"]
-                                stringByAppendingPathComponent:[bid stringByAppendingString:@".png"]] : nil;
-    res.platform  = 4; // IFPlatformIOS
+    res.lightPath = light;
+    res.darkPath = dark;
+    res.platform = 4; // IFPlatformIOS
     return res;
 }
 
@@ -1066,7 +998,7 @@ static BOOL hook_ISPlatformInfo_supportsStacks(id self, SEL _cmd, unsigned long 
 static IOS18IdIdFn orig_ISCustomIconManager_override = NULL;
 static id hook_ISCustomIconManager_override(id self, SEL _cmd, id bundleIdentifier) {
     if (IOS18ISFeatOn(IOS18FeatClassicSystemIcons) && [bundleIdentifier isKindOfClass:[NSString class]] && ((NSString *)bundleIdentifier).length > 0) {
-        IOS18ClassicAppIconResource *res = IOS18CreateClassicResourceForBundleID((NSString *)bundleIdentifier);
+        IOS18ClassicAppIconResource *res = IOS18CreateClassicResourceForBundleID(IOS18CurrentClassicIcons(), (NSString *)bundleIdentifier);
         if (res) return res;
     }
     return orig_ISCustomIconManager_override(self, _cmd, bundleIdentifier);
@@ -1075,7 +1007,8 @@ static id hook_ISCustomIconManager_override(id self, SEL _cmd, id bundleIdentifi
 // ISApplicationIdentityIcon (Screen Time, Notifications, Shortcuts, Settings)
 static IOS18IdBoolFn orig_ISAppIdentity_makeRP = NULL;
 static id hook_ISAppIdentity_makeRP(id self, SEL _cmd, BOOL allowFallback) {
-    if (IOS18ISFeatOn(IOS18FeatClassicSystemIcons)) {
+    IOS18ClassicIconIndex *index = IOS18ISFeatOn(IOS18FeatClassicSystemIcons) ? IOS18CurrentClassicIcons() : nil;
+    if (index) {
         @try {
             id<IOS18ISAppIdentityProto> me = (id<IOS18ISAppIdentityProto>)self;
             NSString *idStr = [me respondsToSelector:@selector(identityString)] ? [me identityString] : nil;
@@ -1087,7 +1020,7 @@ static id hook_ISAppIdentity_makeRP(id self, SEL _cmd, BOOL allowFallback) {
                     ? [appId findApplicationRecordWithError:&err] : nil;
                 NSString *bid = (rec && [rec respondsToSelector:@selector(bundleIdentifier)]) ? [rec bundleIdentifier] : nil;
                 if (bid.length) {
-                    IOS18ClassicAppIconResource *classic = IOS18CreateClassicResourceForBundleID(bid);
+                    IOS18ClassicAppIconResource *classic = IOS18CreateClassicResourceForBundleID(index, bid);
                     if (classic) {
                         Class rpCls = NSClassFromString(@"ISResourceProvider");
                         if (rpCls) {
@@ -1107,11 +1040,14 @@ static const void *kIOS18ClassicResAssocKey = &kIOS18ClassicResAssocKey;
 
 static IOS18IdFn orig_ISRecordRP_iconResource = NULL;
 static id hook_ISRecordRP_iconResource(id self, SEL _cmd) {
-    if (IOS18ISFeatOn(IOS18FeatClassicSystemIcons)) {
+    IOS18ClassicIconIndex *index = IOS18ISFeatOn(IOS18FeatClassicSystemIcons) ? IOS18CurrentClassicIcons() : nil;
+    if (index) {
+        // A miss is valid only for this snapshot. Do not pin it across an
+        // asset refresh or when the directory was temporarily unavailable.
         id cached = objc_getAssociatedObject(self, kIOS18ClassicResAssocKey);
-        if (cached) {
-            return (cached == [NSNull null]) ? orig_ISRecordRP_iconResource(self, _cmd) : cached;
-        }
+        if (cached == index.token) return orig_ISRecordRP_iconResource(self, _cmd);
+        if ([cached isKindOfClass:[IOS18ClassicAppIconResource class]] &&
+            ((IOS18ClassicAppIconResource *)cached).indexToken == index.token) return cached;
         IOS18ClassicAppIconResource *classic = nil;
         @try {
             id<IOS18ISProviderProto> p = (id<IOS18ISProviderProto>)self;
@@ -1120,11 +1056,11 @@ static id hook_ISRecordRP_iconResource(id self, SEL _cmd) {
                 id<IOS18ISAppIdentityProto> rec = [p record];
                 NSString *bid = (rec && [rec respondsToSelector:@selector(bundleIdentifier)]) ? [rec bundleIdentifier] : nil;
                 if (bid.length) {
-                    classic = IOS18CreateClassicResourceForBundleID(bid);
+                    classic = IOS18CreateClassicResourceForBundleID(index, bid);
                 }
             }
         } @catch (__unused NSException *e) {}
-        objc_setAssociatedObject(self, kIOS18ClassicResAssocKey, classic ?: (id)[NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kIOS18ClassicResAssocKey, classic ?: (id)index.token, OBJC_ASSOCIATION_RETAIN);
         if (classic) {
             IOS18ConfigureClassicResourceProvider(self, classic);
             return classic;
@@ -1136,7 +1072,9 @@ static id hook_ISRecordRP_iconResource(id self, SEL _cmd) {
 static void IOS18ForwardDescriptorToClassicResource(id provider, id descriptor) {
     if (!IOS18ISFeatOn(IOS18FeatClassicSystemIcons) || !provider || !descriptor) return;
     id res = objc_getAssociatedObject(provider, kIOS18ClassicResAssocKey);
-    if (![res isKindOfClass:[IOS18ClassicAppIconResource class]]) {
+    if (![res isKindOfClass:[IOS18ClassicAppIconResource class]] ||
+        ((IOS18ClassicAppIconResource *)res).indexToken != IOS18CurrentClassicIcons().token) {
+        res = nil;
         id<IOS18ISProviderProto> p = (id<IOS18ISProviderProto>)provider;
         if ([p respondsToSelector:@selector(iconResource)]) {
             res = [p iconResource];
@@ -1766,7 +1704,7 @@ static void IOS18ClassicIconsInit(void) {
                 (int)atomic_load(&sInstalledIS),
                 (int)atomic_load(&sInstalledIF),
                 (int)atomic_load(&sInstalledCUI),
-                IOS18ClassicIconsDir() ?: @"none"]);
+                IOS18CurrentClassicIcons().directory ?: @"none"]);
         }
     }
 }
