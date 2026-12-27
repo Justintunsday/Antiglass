@@ -1,6 +1,7 @@
 // macOS: clang -fobjc-arc -framework Foundation tools/test_icon_cache.m -o local_work/test-icon-cache
 // All fixtures live in an isolated temporary directory.
 #import "../tweak/IconIndex.h"
+#import "../tweak/IconRenderKey.h"
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Failed on line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -48,10 +49,93 @@ static void checkIndex(void) {
     CHECK([fm removeItemAtPath:root error:NULL]);
 }
 
+@interface SampleIcon : NSObject <IOS18ISIconProto>
+@property (nonatomic, strong) id digest;
+@end
+@implementation SampleIcon
+@end
+
+@interface SampleDescriptor : NSObject <IOS18ISDescriptorProto>
+@property (nonatomic) CGSize size;
+@property (nonatomic) double scale;
+@property (nonatomic) NSInteger appearance, appearanceVariant;
+@property (nonatomic) NSUInteger shape, specialIconOptions, background, badgeOptions;
+@property (nonatomic) BOOL drawBorder, shouldApplyMask, templateVariant;
+@property (nonatomic, strong) id tintColor;
+@end
+@implementation SampleDescriptor
+@end
+
+@interface SampleTint : NSObject
+@end
+@implementation SampleTint
+- (NSUInteger)hash { return 42; }
+@end
+
+static void checkRenderKeys(void) {
+    SampleIcon *a = [SampleIcon new], *b = [SampleIcon new];
+    a.digest = NSUUID.UUID;
+    b.digest = [[NSUUID alloc] initWithUUIDString:[a.digest UUIDString]];
+    SampleDescriptor *d = [SampleDescriptor new];
+    d.size = CGSizeMake(60, 60);
+    d.scale = 3;
+    d.shouldApplyMask = YES;
+    IOS18IconRenderKey *base = [IOS18IconRenderKey keyForIcon:a descriptor:d];
+    IOS18IconRenderKey *match = [IOS18IconRenderKey keyForIcon:b descriptor:d];
+    CHECK(base && [base isEqual:match] && base.hash == match.hash);
+    NSCache *cache = [NSCache new];
+    [cache setObject:@"hit" forKey:base];
+    CHECK([[cache objectForKey:match] isEqual:@"hit"]);
+    // 60.01 points at 3x needs 181 pixels rather than 180 after rounding up.
+    d.size = CGSizeMake(60.01, 60);
+    CHECK(![base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+    d.size = CGSizeMake(60, 60.01);
+    CHECK(![base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+    d.size = CGSizeMake(60, 60);
+    d.scale = 3.01;
+    CHECK(![base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+    d.scale = 3;
+    for (NSString *key in @[@"appearance", @"appearanceVariant", @"shape", @"drawBorder", @"shouldApplyMask",
+                            @"templateVariant", @"specialIconOptions", @"background", @"badgeOptions"]) {
+        NSNumber *original = [d valueForKey:key];
+        [d setValue:@(!original.boolValue) forKey:key];
+        CHECK(![base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+        [d setValue:original forKey:key];
+        CHECK([base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+    }
+    d.tintColor = [SampleTint new];
+    IOS18IconRenderKey *tinted = [IOS18IconRenderKey keyForIcon:a descriptor:d];
+    d.tintColor = [SampleTint new];
+    IOS18IconRenderKey *otherTint = [IOS18IconRenderKey keyForIcon:a descriptor:d];
+    CHECK(tinted.hash == otherTint.hash && ![tinted isEqual:otherTint]);
+    d.tintColor = nil;
+    NSMutableData *data = [[@"digest" dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    a.digest = data;
+    b.digest = [data copy];
+    base = [IOS18IconRenderKey keyForIcon:a descriptor:d];
+    [data appendBytes:"!" length:1];
+    CHECK([base isEqual:[IOS18IconRenderKey keyForIcon:b descriptor:d]]);
+    CHECK(![base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+    a.digest = nil;
+    b.digest = nil;
+    base = [IOS18IconRenderKey keyForIcon:a descriptor:d];
+    CHECK([base isEqual:[IOS18IconRenderKey keyForIcon:a descriptor:d]]);
+    CHECK(![base isEqual:[IOS18IconRenderKey keyForIcon:b descriptor:d]]);
+    __weak SampleIcon *weakIcon = a;
+    a = nil;
+    CHECK(!weakIcon && base);
+    d.size = CGSizeMake(0, 60);
+    CHECK(![IOS18IconRenderKey keyForIcon:b descriptor:d]);
+    d.size = CGSizeMake(60, NAN);
+    CHECK(![IOS18IconRenderKey keyForIcon:b descriptor:d]);
+    CHECK(![IOS18IconRenderKey keyForIcon:b descriptor:nil]);
+}
+
 int main(void) {
     @autoreleasepool {
         checkIndex();
-        puts("Icon index checks passed.");
+        checkRenderKeys();
+        puts("Icon index and local image cache key checks passed.");
     }
     return 0;
 }

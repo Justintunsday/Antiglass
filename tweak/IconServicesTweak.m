@@ -49,6 +49,7 @@
 #import "FlatStack.h"
 #import "IconBevel.h"
 #import "IconIndex.h"
+#import "IconRenderKey.h"
 #import "Prefs.h"
 
 // Background preference callbacks and concurrent image requests share one
@@ -596,25 +597,6 @@ static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(IOS18C
 - (instancetype)initWithResource:(id)resource templateResource:(id)templateResource;
 @end
 
-@protocol IOS18ISDescriptorProto <NSObject>
-@optional
-- (NSInteger)appearance;
-- (NSInteger)appearanceVariant;
-- (CGSize)size;
-- (double)scale;
-- (NSUInteger)shape;
-- (BOOL)drawBorder;
-- (BOOL)shouldApplyMask;
-- (BOOL)templateVariant;
-- (NSUInteger)specialIconOptions;
-- (NSUInteger)background;
-- (NSUInteger)badgeOptions;
-- (NSInteger)contrast;
-- (NSInteger)vibrancy;
-- (id)tintColor;
-- (id)digest;
-@end
-
 @protocol IOS18ISAssetCatalogProto <NSObject>
 @optional
 - (id)catalog;
@@ -641,7 +623,6 @@ static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(IOS18C
 - (void)setIcon:(id)icon;
 - (void)setImageDescriptor:(id)descriptor;
 - (id)generateImage;
-- (id)digest;
 @end
 
 // ----------------------------------------------------------------------------
@@ -716,8 +697,11 @@ static id IOS18RenderFlatStackResource(id res, CGSize size, double scale) {
 // ----------------------------------------------------------------------------
 static _Thread_local int tIOS18InLocalGen = 0;
 
-static BOOL IOS18ShouldLocallyGenerateIcon(id icon) {
-    if (!icon) return NO;
+// Decide before copying a descriptor or scheduling a block. In particular,
+// an async request made recursively must see the caller's thread-local guard.
+static BOOL IOS18ShouldLocallyGenerateIcon(id icon, id descriptor) {
+    if (!descriptor || !icon || tIOS18InLocalGen || !IOS18ISFeatOn(IOS18FeatIconPipelineMask) ||
+        IOS18IsIconServicesAgentActive()) return NO;
     static Class sSymCls = Nil, sPhCls = Nil, sTrCls = Nil, sUnkCls = Nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -735,58 +719,9 @@ static BOOL IOS18ShouldLocallyGenerateIcon(id icon) {
     return YES;
 }
 
-static NSString *IOS18CacheKeyForIconAndDescriptor(id icon, id descriptor) {
-    id<IOS18ISGenRequestProto> ic = (id<IOS18ISGenRequestProto>)icon;
-    NSString *iconKey = nil;
-    if ([ic respondsToSelector:@selector(digest)]) {
-        id d = [ic digest];
-        if ([d isKindOfClass:[NSUUID class]]) {
-            iconKey = [(NSUUID *)d UUIDString];
-        } else if (d) {
-            iconKey = [d description];
-        }
-    }
-    if (!iconKey.length) {
-        iconKey = [NSString stringWithFormat:@"%p:%@", icon, NSStringFromClass([icon class])];
-    }
-
-    id<IOS18ISDescriptorProto> desc = (id<IOS18ISDescriptorProto>)descriptor;
-    CGSize sz = [desc respondsToSelector:@selector(size)] ? [desc size] : CGSizeZero;
-    double sc = [desc respondsToSelector:@selector(scale)] ? [desc scale] : 3.0;
-    NSInteger app = [desc respondsToSelector:@selector(appearance)] ? [desc appearance] : 0;
-    NSInteger appV = [desc respondsToSelector:@selector(appearanceVariant)] ? [desc appearanceVariant] : 0;
-    NSUInteger shp = [desc respondsToSelector:@selector(shape)] ? [desc shape] : 0;
-    BOOL brd = [desc respondsToSelector:@selector(drawBorder)] ? [desc drawBorder] : NO;
-    BOOL msk = [desc respondsToSelector:@selector(shouldApplyMask)] ? [desc shouldApplyMask] : YES;
-    BOOL tmpl = [desc respondsToSelector:@selector(templateVariant)] ? [desc templateVariant] : NO;
-    NSUInteger spec = [desc respondsToSelector:@selector(specialIconOptions)] ? [desc specialIconOptions] : 0;
-    NSUInteger bg = [desc respondsToSelector:@selector(background)] ? [desc background] : 0;
-    NSUInteger bdg = [desc respondsToSelector:@selector(badgeOptions)] ? [desc badgeOptions] : 0;
-    NSUInteger tintH = 0;
-    if ([desc respondsToSelector:@selector(tintColor)]) {
-        id tc = [desc tintColor];
-        if (tc) tintH = [tc hash];
-    }
-    return [NSString stringWithFormat:@"%@|%.1fx%.1f@%.1f|a%ld:%ld|s%lu|b%d|m%d|t%d|o%lu|g%lu|d%lu|c%lu",
-            iconKey, sz.width, sz.height, sc, (long)app, (long)appV,
-            (unsigned long)shp, (int)brd, (int)msk, (int)tmpl,
-            (unsigned long)spec, (unsigned long)bg, (unsigned long)bdg, (unsigned long)tintH];
-}
-
 static id IOS18GenerateLocalImageForIcon(id icon, id descriptor) {
-    if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask) || kIsIconServicesAgent) return nil;
-    if (!icon || !descriptor || tIOS18InLocalGen > 0) return nil;
-    if (!IOS18ShouldLocallyGenerateIcon(icon)) return nil;
-
-    id<IOS18ISDescriptorProto> desc = (id<IOS18ISDescriptorProto>)descriptor;
-    if ([desc respondsToSelector:@selector(size)]) {
-        CGSize sz = [desc size];
-        if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width <= 0.0 || sz.height <= 0.0) {
-            return nil;
-        }
-    }
-
-    NSString *key = IOS18CacheKeyForIconAndDescriptor(icon, descriptor);
+    IOS18IconRenderKey *key = [IOS18IconRenderKey keyForIcon:icon descriptor:descriptor];
+    if (!key) return nil;
     NSCache *cache = IOS18ImageCache(&sLocalImages, 256);
     id cached = [cache objectForKey:key];
     if (cached) return cached;
@@ -1319,7 +1254,7 @@ static BOOL hook_ISTintSeg_light(id self, SEL _cmd) { return IOS18ISFeatOn(IOS18
 // Client-side ISConcreteIcon hooks (ONLY active when iconservicesagent is NOT hooked)
 static IOS18IdIdFn orig_ISConcrete_imageFromStore = NULL;
 static id hook_ISConcrete_imageFromStore(id self, SEL _cmd, id descriptor) {
-    if (IOS18ISFeatOn(IOS18FeatIconPipelineMask) && !kIsIconServicesAgent && !IOS18IsIconServicesAgentActive()) {
+    if (IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id localImg = IOS18GenerateLocalImageForIcon(self, descriptor);
         if (localImg) return localImg;
     }
@@ -1328,7 +1263,7 @@ static id hook_ISConcrete_imageFromStore(id self, SEL _cmd, id descriptor) {
 
 static IOS18IdIdFn orig_ISConcrete_generate = NULL;
 static id hook_ISConcrete_generate(id self, SEL _cmd, id descriptor) {
-    if (IOS18ISFeatOn(IOS18FeatIconPipelineMask) && !kIsIconServicesAgent && !IOS18IsIconServicesAgentActive()) {
+    if (IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id localImg = IOS18GenerateLocalImageForIcon(self, descriptor);
         if (localImg) return localImg;
     }
@@ -1337,15 +1272,14 @@ static id hook_ISConcrete_generate(id self, SEL _cmd, id descriptor) {
 
 static IOS18VoidIdBlockFn orig_ISConcrete_generateComp = NULL;
 static void hook_ISConcrete_generateComp(id self, SEL _cmd, id descriptor, void (^completion)(id image)) {
-    if (IOS18ISFeatOn(IOS18FeatIconPipelineMask) && !kIsIconServicesAgent && !IOS18IsIconServicesAgentActive() && completion) {
+    if (completion && IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id descCopy = [descriptor copy];
-        void (^compCopy)(id) = [completion copy];
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            id localImg = IOS18GenerateLocalImageForIcon(self, descCopy);
-            if (localImg) {
-                compCopy(localImg);
-            } else {
-                orig_ISConcrete_generateComp(self, _cmd, descCopy, compCopy);
+            @autoreleasepool {
+                id localImg = IOS18ISFeatOn(IOS18FeatIconPipelineMask)
+                    ? IOS18GenerateLocalImageForIcon(self, descCopy) : nil;
+                if (localImg) completion(localImg);
+                else orig_ISConcrete_generateComp(self, _cmd, descCopy, completion);
             }
         });
         return;
