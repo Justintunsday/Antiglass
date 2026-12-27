@@ -31,7 +31,7 @@ jobs:
 
       - name: Verify icon directory lookup and cache invalidation
         run: |
-          clang -fobjc-arc -framework Foundation tools/test_icon_cache.m -o "$RUNNER_TEMP/test-icon-cache"
+          clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/test_icon_cache.m -o "$RUNNER_TEMP/test-icon-cache"
           "$RUNNER_TEMP/test-icon-cache"
 
       - name: Verify preference notifications and mirror updates

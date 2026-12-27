@@ -1,4 +1,4 @@
-// macOS: clang -fobjc-arc -framework Foundation tools/test_icon_cache.m -o local_work/test-icon-cache
+// macOS: clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/test_icon_cache.m -o local_work/test-icon-cache
 // All fixtures live in an isolated temporary directory.
 #import "../tweak/IconIndex.h"
 #import "../tweak/IconRenderKey.h"
