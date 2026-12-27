@@ -89,11 +89,28 @@ static void AGTransition(UIView *host) {
     }
 }
 
+static void AGStyleHeader(UIVisualEffectView *header);
+
 %group AGTransitionGroup
 %hook SPUIDynamicKeyboardVisualEffectView
 - (void)layoutSubviews {
     %orig;
-    AGTransition((UIView *)self);
+    UIView *host = (UIView *)self;
+    AGTransition(host);
+    // The header blur may inherit layout from UIKit. Reconcile the sibling
+    // order from the keyboard transition too, including on cold launch.
+    for (UIView *sibling in host.superview.subviews) {
+        if (![sibling isKindOfClass:NSClassFromString(@"SPUISearchHeader")]) continue;
+        for (UIView *container in sibling.subviews) {
+            for (UIView *child in container.subviews) {
+                if ([child isKindOfClass:NSClassFromString(@"SPUIHeaderBlurView")] &&
+                    [child isKindOfClass:UIVisualEffectView.class]) {
+                    AGStyleHeader((UIVisualEffectView *)child);
+                    return;
+                }
+            }
+        }
+    }
 }
 %end
 %end
@@ -151,11 +168,7 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
 }
 %end
 %end
-%group AGSpotlightSearch
-%hook SPUIHeaderBlurView
-- (void)layoutSubviews {
-    %orig;
-    UIVisualEffectView *header = (UIVisualEffectView *)self;
+static void AGStyleHeader(UIVisualEffectView *header) {
     if (!IOS18FeatOn(IOS18FeatHomeSearchLibrary) || CGRectIsEmpty(header.bounds)) return;
     UIView *content = header.contentView;
     if (!content) return;
@@ -172,9 +185,13 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
     AGKeepFieldVisible(header);
-    if (kIOS18DebugLog) IOS18DebugLog(@"AG field layout");
+}
 
-
+%group AGSpotlightSearch
+%hook SPUIHeaderBlurView
+- (void)layoutSubviews {
+    %orig;
+    AGStyleHeader((UIVisualEffectView *)self);
 }
 %end
 %end
