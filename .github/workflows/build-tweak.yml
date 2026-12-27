@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'tweak/**'
+      - 'tools/test_icon_mask.c'
       - '.github/workflows/build-tweak.yml'
   workflow_dispatch:
 
@@ -14,6 +15,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Compare icon mask bounds with the reference scan
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_icon_mask.c -o "$RUNNER_TEMP/test-icon-mask"
+          "$RUNNER_TEMP/test-icon-mask"
 
       - name: Install prebuilt ldid (no slow Homebrew source builds)
         run: |

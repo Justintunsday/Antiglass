@@ -110,11 +110,8 @@ static inline void IOS18SyncPrefsMirror(NSDictionary *explicitDict) {
 
 // Load preferences once into a single uint32_t bitmask.
 // Returns 0 when disabled via /private/var/tmp/ios18spec.disable or master switch enabled=NO.
-static inline uint32_t IOS18LoadFeatureMask(BOOL *outMasterEnabled) {
-    if (IOS18PrefsFlagFileExists("disable")) {
-        if (outMasterEnabled) *outMasterEnabled = NO;
-        return IOS18FeatNone;
-    }
+static inline uint32_t IOS18LoadFeatureMask(BOOL iconsOnly) {
+    if (IOS18PrefsFlagFileExists("disable")) return IOS18FeatNone;
 
     NSDictionary *dict = nil;
     if (access(kIOS18PrefsCanonicalPath.fileSystemRepresentation, R_OK) == 0) {
@@ -124,16 +121,22 @@ static inline uint32_t IOS18LoadFeatureMask(BOOL *outMasterEnabled) {
         dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath];
     }
 
-    BOOL master = IOS18PrefsBool(dict, @"enabled", YES);
-    if (outMasterEnabled) *outMasterEnabled = master;
-    if (!master) return IOS18FeatNone;
+    if (!IOS18PrefsBool(dict, @"enabled", YES)) return IOS18FeatNone;
 
     uint32_t m = IOS18FeatNone;
-    if (IOS18PrefsBool(dict, @"globalCompat", YES))              m |= IOS18FeatGlobalCompat;
-    if (IOS18PrefsBool(dict, @"visualEffects", YES))             m |= IOS18FeatVisualEffects;
     if (IOS18PrefsBool(dict, @"classicSystemIcons", YES))        m |= IOS18FeatClassicSystemIcons;
     if (IOS18PrefsBool(dict, @"thirdPartyDeGlass", YES))         m |= IOS18FeatThirdPartyDeGlass;
     if (IOS18PrefsBool(dict, @"classicIconGeometry", YES))       m |= IOS18FeatClassicIconGeom;
+    if (IOS18PrefsBool(dict, @"debugLog", NO) ||
+        IOS18PrefsFlagFileExists("debug") ||
+        IOS18PrefsFlagFileExists("debugis")) {
+        m |= IOS18FeatDebugLog;
+    }
+    // The headless library never consults app, shell or blur preferences.
+    if (iconsOnly) return m;
+
+    if (IOS18PrefsBool(dict, @"globalCompat", YES))              m |= IOS18FeatGlobalCompat;
+    if (IOS18PrefsBool(dict, @"visualEffects", YES))             m |= IOS18FeatVisualEffects;
     if (IOS18PrefsBool(dict, @"homeDock", YES))                  m |= IOS18FeatHomeDock;
     if (IOS18PrefsBool(dict, @"homeFolders", YES))               m |= IOS18FeatHomeFolders;
     if (IOS18PrefsBool(dict, @"homeSearchAndLibrary", YES))      m |= IOS18FeatHomeSearchLibrary;
@@ -150,11 +153,6 @@ static inline uint32_t IOS18LoadFeatureMask(BOOL *outMasterEnabled) {
     if (IOS18PrefsBool(dict, @"appMusic", YES))                  m |= IOS18FeatAppMusic;
     if (IOS18PrefsBool(dict, @"legacyBlur", NO) || IOS18PrefsFlagFileExists("legacyblur")) {
         m |= IOS18FeatLegacyBlur;
-    }
-    if (IOS18PrefsBool(dict, @"debugLog", NO) ||
-        IOS18PrefsFlagFileExists("debug") ||
-        IOS18PrefsFlagFileExists("debugis")) {
-        m |= IOS18FeatDebugLog;
     }
     return m;
 }

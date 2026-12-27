@@ -16,6 +16,7 @@
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
+#import "IconMaskBounds.h"
 
 // ----------------------------------------------------------------------------
 // Dynamic loaders for CoreSVG & libcompression (zero private-SDK link deps)
@@ -96,7 +97,9 @@ static CGColorSpaceRef IOS18DeviceGraySpace(void) {
 // ----------------------------------------------------------------------------
 // Internal CSI Index Structures (O(1) lookup by name and theme identifier)
 // ----------------------------------------------------------------------------
+@class IOS18CSILayerRef;
 @interface IOS18CSIRendition : NSObject
+@property (nonatomic, strong) NSArray<IOS18CSILayerRef *> *layerRefs;
 @property (nonatomic, strong) NSData *key;
 @property (nonatomic, strong) NSData *csi;
 @property (nonatomic, copy)   NSString *name;
@@ -105,7 +108,6 @@ static CGColorSpaceRef IOS18DeviceGraySpace(void) {
 @property (nonatomic, assign) uint16_t identifier;
 @property (nonatomic, assign) uint32_t width;
 @property (nonatomic, assign) uint32_t height;
-@property (nonatomic, assign) uint32_t pixelFormat;
 @end
 @implementation IOS18CSIRendition
 @end
@@ -123,7 +125,6 @@ static CGColorSpaceRef IOS18DeviceGraySpace(void) {
 @end
 
 @interface IOS18CSIIndex : NSObject
-@property (nonatomic, strong) NSArray<NSNumber *> *tokens;
 @property (nonatomic, strong) NSDictionary<NSString *, NSNumber *> *appearances;
 @property (nonatomic, strong) NSArray<IOS18CSIRendition *> *renditions;
 @property (nonatomic, strong) NSDictionary<NSString *, NSArray<IOS18CSIRendition *> *> *byName;
@@ -201,23 +202,17 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
         }
 
         if (storage) {
-            NSMutableArray<NSNumber *> *tokens = [NSMutableArray array];
+            NSUInteger tokenCount = 0;
             @try {
                 SEL selKeyFmt = NSSelectorFromString(@"keyFormat");
                 if ([storage respondsToSelector:selKeyFmt]) {
                     const uint32_t *kf = ((const uint32_t *(*)(id, SEL))objc_msgSend)(storage, selKeyFmt);
                     if (kf) {
                         uint32_t n = kf[2];
-                        if (n > 0 && n <= 64) {
-                            for (uint32_t i = 0; i < n; i++) {
-                                [tokens addObject:@(kf[3 + i])];
-                            }
-                        }
+                        if (n <= 64) tokenCount = n;
                     }
                 }
             } @catch (__unused NSException *e) {}
-            idx.tokens = tokens;
-            NSUInteger tokenCount = tokens.count;
 
             @try {
                 SEL selApp = NSSelectorFromString(@"appearances");
@@ -257,13 +252,20 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
                         }
                         IOS18CSIRendition *r = [[IOS18CSIRendition alloc] init];
                         r.key = [NSData dataWithBytes:keyList length:n * 4];
-                        r.csi = csi;
                         r.layout = IOS18ReadU16(bytes + 0x24);
                         r.appearanceID = appID;
                         r.identifier = ident;
                         r.width = IOS18ReadU32(bytes + 0x0c);
                         r.height = IOS18ReadU32(bytes + 0x10);
-                        r.pixelFormat = IOS18ReadU32(bytes + 0x18);
+                        // Bitmaps are fetched from the theme store by key at draw time.
+                        // Retain only data read directly by the stack, SVG and fill parsers.
+                        // A named color can also have a nonstandard layout (RLOC payload).
+                        size_t payload = (size_t)0xb8 + IOS18ReadU32(bytes + 0xa8);
+                        if (r.layout == 0x3fb || r.layout == 0x3fc || r.layout == 0x3fd ||
+                            r.layout == 0x3f1 || r.layout == 0x3f9 || r.layout == 9 ||
+                            (payload + 4 <= csi.length && IOS18ReadU32(bytes + payload) == 0x434f4c52u)) {
+                            r.csi = csi;
+                        }
                         size_t nlen = strnlen((const char *)(bytes + 0x28), 0x80);
                         NSString *nm = [[NSString alloc] initWithBytes:(bytes + 0x28)
                                                                 length:nlen
@@ -853,6 +855,12 @@ static BOOL IOS18DrawCSIContents(CGContextRef ctx,
     return YES;
 }
 
+static void IOS18ReleaseMaskContext(void *info, const void *data, size_t size) {
+    (void)data;
+    (void)size;
+    CGContextRelease((CGContextRef)info);
+}
+
 static BOOL IOS18DrawCSIElement(CGContextRef ctx,
                                 const IOS18StackCanvas *canvas,
                                 id catalog,
@@ -862,14 +870,6 @@ static BOOL IOS18DrawCSIElement(CGContextRef ctx,
                                 uint16_t appID,
                                 CGRect frame) {
     if (!ctx || !canvas || !rend || !ref) return NO;
-
-    // Skip baked shine/specular overlay layers
-    if (rend.name.length > 0) {
-        NSString *lower = [rend.name lowercaseString];
-        if ([lower hasSuffix:@".shine"] || [lower hasSuffix:@"_shine"] || [lower isEqualToString:@"shine"]) {
-            return YES;
-        }
-    }
 
     float opacity = ref.opacity;
     if (opacity <= 0.0001f) return YES;
@@ -897,39 +897,31 @@ static BOOL IOS18DrawCSIElement(CGContextRef ctx,
                 const uint8_t *alpha = (const uint8_t *)CGBitmapContextGetData(mctx);
                 size_t bpr = CGBitmapContextGetBytesPerRow(mctx);
                 size_t w = canvas->width, h = canvas->height;
-                ssize_t minX = (ssize_t)w, maxX = -1, minY = (ssize_t)h, maxY = -1;
-                if (alpha) {
-                    for (size_t y = 0; y < h; y++) {
-                        const uint8_t *row = alpha + y * bpr;
-                        for (size_t x = 0; x < w; x++) {
-                            if (row[x] >= 9) {
-                                if ((ssize_t)x < minX) minX = (ssize_t)x;
-                                if ((ssize_t)x > maxX) maxX = (ssize_t)x;
-                                if ((ssize_t)y < minY) minY = (ssize_t)y;
-                                if ((ssize_t)y > maxY) maxY = (ssize_t)y;
-                            }
-                        }
-                    }
-                }
+                IOS18MaskBounds bounds = IOS18FindMaskBounds(alpha, bpr, w, h);
                 CGAffineTransform inv = CGAffineTransformInvert(canvas->ctm);
                 CGRect fillRect = frame;
-                if (maxX >= minX && maxY >= minY) {
-                    CGRect pxRect = CGRectMake((CGFloat)minX,
-                                               (CGFloat)((ssize_t)h - 1 - maxY),
-                                               (CGFloat)(maxX - minX + 1),
-                                               (CGFloat)(maxY - minY + 1));
+                if (bounds.right > bounds.left) {
+                    CGRect pxRect = CGRectMake((CGFloat)bounds.left,
+                                               (CGFloat)(h - bounds.bottom),
+                                               (CGFloat)(bounds.right - bounds.left),
+                                               (CGFloat)(bounds.bottom - bounds.top));
                     fillRect = CGRectStandardize(CGRectApplyAffineTransform(pxRect, inv));
                 }
 
                 CGColorSpaceRef gray = IOS18DeviceGraySpace();
-                CFDataRef mdata = alpha ? CFDataCreate(kCFAllocatorDefault, alpha, (CFIndex)(h * bpr)) : NULL;
-                CGDataProviderRef prov = mdata ? CGDataProviderCreateWithCFData(mdata) : NULL;
+                // No more writes to mctx. Keep its pixels alive until the last
+                // provider reference goes away, including deferred mask draws.
+                CGDataProviderRef prov = NULL;
+                if (alpha && gray) {
+                    CGContextRetain(mctx);
+                    prov = CGDataProviderCreateWithData(mctx, alpha, h * bpr, IOS18ReleaseMaskContext);
+                    if (!prov) CGContextRelease(mctx);
+                }
                 CGImageRef maskImg = (prov && gray)
                     ? CGImageCreate(w, h, 8, 8, bpr, gray, (CGBitmapInfo)kCGImageAlphaNone,
                                     prov, NULL, false, kCGRenderingIntentDefault)
                     : NULL;
                 if (prov) CGDataProviderRelease(prov);
-                if (mdata) CFRelease(mdata);
 
                 if (maskImg) {
                     CGContextBeginTransparencyLayer(ctx, NULL);
@@ -982,7 +974,12 @@ static BOOL IOS18DrawCSINode(CGContextRef ctx,
                              uint16_t appID,
                              unsigned depth) {
     if (!ctx || !canvas || !node || depth > 12) return NO;
-    NSArray<IOS18CSILayerRef *> *refs = IOS18ParseLayerRefs(node.csi);
+    // Layer metadata is immutable and independent of render size and appearance.
+    NSArray<IOS18CSILayerRef *> *refs;
+    @synchronized(node) {
+        if (!node.layerRefs) node.layerRefs = IOS18ParseLayerRefs(node.csi);
+        refs = node.layerRefs;
+    }
     BOOL allOK = YES;
 
     for (IOS18CSILayerRef *ref in refs) {

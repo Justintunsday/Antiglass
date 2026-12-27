@@ -222,8 +222,9 @@ static void IOS18RemoveFolderIconBg(UIView *host) {
         [bg removeFromSuperview];
         objc_setAssociatedObject(host, &kIOS18FolderIconBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    for (NSInteger i = (NSInteger)host.subviews.count - 1; i >= 0; i--) {
-        UIView *sub = host.subviews[(NSUInteger)i];
+    NSArray<UIView *> *children = host.subviews;
+    for (NSInteger i = (NSInteger)children.count - 1; i >= 0; i--) {
+        UIView *sub = children[(NSUInteger)i];
         if (sub.tag == kIOS18ClassicBlurTag) [sub removeFromSuperview];
     }
 }
@@ -257,8 +258,16 @@ static UIView *IOS18EnsureFolderIconBg(UIView *host) {
 static void IOS18UpdateSearchFieldBorder(UIView *mt, UITraitCollection *traits) {
     if (!mt) return;
     BOOL dark = (traits && traits.userInterfaceStyle == UIUserInterfaceStyleDark);
-    if (fabs(mt.layer.borderWidth - 0.3) >= 0.01) mt.layer.borderWidth = 0.3;
-    mt.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:(dark ? 0.12 : 0.25)].CGColor;
+    static UIColor *lightBorder, *darkBorder;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lightBorder = [UIColor colorWithWhite:1.0 alpha:0.25];
+        darkBorder = [UIColor colorWithWhite:1.0 alpha:0.12];
+    });
+    CALayer *layer = mt.layer;
+    if (fabs(layer.borderWidth - 0.3) >= 0.01) layer.borderWidth = 0.3;
+    CGColorRef border = (dark ? darkBorder : lightBorder).CGColor;
+    if (!layer.borderColor || !CGColorEqualToColor(layer.borderColor, border)) layer.borderColor = border;
 }
 
 static UIView *IOS18EnsureSearchFieldMaterial(UITextField *tf) {
@@ -359,8 +368,9 @@ static void IOS18StyleAppLibraryPodView(UIView *v, CGFloat radius) {
     if (v.opaque) v.opaque = NO;
     if (v.layer.borderWidth != 0.0) v.layer.borderWidth = 0.0;
     if (v.layer.borderColor != NULL) v.layer.borderColor = NULL;
-    for (NSInteger i = (NSInteger)v.subviews.count - 1; i >= 0; i--) {
-        UIView *sub = v.subviews[(NSUInteger)i];
+    NSArray<UIView *> *children = v.subviews;
+    for (NSInteger i = (NSInteger)children.count - 1; i >= 0; i--) {
+        UIView *sub = children[(NSUInteger)i];
         if (sub.tag == kIOS18ClassicBlurTag) [sub removeFromSuperview];
     }
     UIView *mt = objc_getAssociatedObject(v, &kIOS18LibraryPodBgKey);
@@ -1129,10 +1139,6 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     %orig;
     if (!IOS18FeatOn(IOS18FeatHomeFolders)) return;
     UIView *v = (UIView *)self;
-    if (IOS18IsAppLibraryMiniFolderIconImageView(v)) {
-        IOS18RemoveFolderIconBg(v);
-        return;
-    }
     UIView *bg = IOS18EnsureFolderIconBg(v);
     if (!bg) return;
     if (!CGRectEqualToRect(bg.frame, v.bounds)) bg.frame = v.bounds;
@@ -1218,10 +1224,6 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     %orig(fv, allow);
     if (!IOS18FeatOn(IOS18FeatHomeFolders)) return;
     UIView *v = (UIView *)self;
-    if (IOS18IsAppLibraryMiniFolderIconImageView(v)) {
-        IOS18RemoveFolderIconBg(v);
-        return;
-    }
     UIView *bg = IOS18EnsureFolderIconBg(v);
     if (bg) {
         bg.alpha = 1.0;

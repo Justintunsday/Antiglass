@@ -567,10 +567,9 @@ static void IOS18TriggerCleanRespring(void) {
 }
 
 static void IOS18ReloadRuntimePrefs(void) {
-    BOOL master = YES;
-    uint32_t mask = IOS18LoadFeatureMask(&master);
+    uint32_t mask = IOS18LoadFeatureMask(NO);
     kIOS18FeatureMask = mask;
-    kIOS18RollbackEnabled = master && (mask != IOS18FeatNone);
+    kIOS18RollbackEnabled = mask != IOS18FeatNone;
     kIOS18DebugLog = (mask & IOS18FeatDebugLog) != 0;
     kIOS18AdaptiveBlur = (mask & IOS18FeatLegacyBlur) == 0;
 }
@@ -632,6 +631,9 @@ extern void AGInstallGlassSettings(void);
         }
 
         IOS18ReloadRuntimePrefs();
+        // Only SpringBoard has work to do without installed UI hooks:
+        // it must keep the preferences mirror and respring controls live.
+        if (!kIOS18RollbackEnabled && !kIsSystemShellProcess) return;
 
         static int sPrefsToken = 0;
         notify_register_dispatch(kIOS18PrefsChangedNotify,
