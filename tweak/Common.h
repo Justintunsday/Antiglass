@@ -10,6 +10,7 @@
 #import <objc/runtime.h>
 #import <math.h>
 #import <unistd.h>
+#import <stdatomic.h>
 #import "Prefs.h"
 
 typedef NS_ENUM(uint8_t, IOS18ProcessKind) {
@@ -24,18 +25,21 @@ typedef NS_ENUM(uint8_t, IOS18ProcessKind) {
     IOS18ProcIconServicesAgent
 };
 
-extern BOOL kIOS18RollbackEnabled;
-extern uint32_t kIOS18FeatureMask;
-extern BOOL kIOS18DebugLog;
-extern BOOL kIOS18AdaptiveBlur;
+extern _Atomic(uint32_t) kIOS18FeatureMask;
 extern BOOL kIsSystemShellProcess;
 extern BOOL kIsPosterProcess;
 extern BOOL kIsSpotlightProcess;
 extern BOOL kSkipCompatDesign;
 extern IOS18ProcessKind kIOS18ProcKind;
 
+// One word is the complete configuration for a hook. The main-queue
+// preferences listener also serves hooks invoked from background threads.
+static inline uint32_t IOS18RuntimeFeatureMask(void) {
+    return atomic_load_explicit(&kIOS18FeatureMask, memory_order_relaxed);
+}
+
 static inline BOOL IOS18FeatOn(uint32_t feat) {
-    return kIOS18RollbackEnabled && ((kIOS18FeatureMask & feat) != 0);
+    return (IOS18RuntimeFeatureMask() & feat) != 0;
 }
 
 static const NSInteger kIOS18ClassicBlurTag = 0x181818;
@@ -76,7 +80,6 @@ struct IOS18IconImageInfo {
 };
 
 // Shared utility functions (defined once in Tweak.x)
-extern BOOL IOS18FlagExists(const char *key);
 extern void IOS18DebugLog(NSString *line);
 
 extern uint8_t IOS18ClassifyGlassEffect(UIVisualEffect *effect); // 0=none, 1=glass, 2=container

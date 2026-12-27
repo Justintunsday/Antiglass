@@ -57,12 +57,14 @@ Clean-room architecture specifications, analysis tools, and a working **RootHide
 
 ## Building & CI Verification
 
-The tweak is built automatically via [.github/workflows/build-tweak.yml](.github/workflows/build-tweak.yml) on pushes to `main` touching `tweak/**` or the workflow file, and can also be triggered manually with `workflow_dispatch`:
+[GitHub Actions](.github/workflows/build-tweak.yml) builds the tweak on pushes to `main` that change `tweak/**`, the icon tests or the workflow. You can also start a build with `workflow_dispatch`.
 
-1. Runs on `macos-15-intel` with prebuilt `ldid` and `roothide/theos` linked to the Xcode `iphoneos` SDK.
-2. Packages both RootHide (`THEOS_PACKAGE_SCHEME=roothide`) and Rootless (`THEOS_PACKAGE_SCHEME=rootless`) `.deb` bundles.
-3. Verifies the RootHide `arm64e` Mach-O CPU subtype **`0x80000002`** on both `IOS18ClassicUI.dylib` and `IOS18ClassicIcons.dylib`, confirms `IOS18ClassicIcons.dylib` has zero `UIKit` / `libsubstrate` / `libellekit` linkage, and verifies the Rootless `arm64` package layout.
-4. Uploads both `IOS18ClassicUI-roothide-deb` and `IOS18ClassicUI-rootless-deb` artifacts.
+Before packaging, CI compares the mask bounds and bevel pixels with reference implementations, checks icon lookup and cache keys, and tests preference notifications and mirror writes. See [the regression checks](tweak/README.md#性能回归检查) for local commands and optional benchmarks.
+
+1. The workflow runs on `macos-15-intel` with prebuilt `ldid` and `roothide/theos` linked to the Xcode `iphoneos` SDK.
+2. It packages both RootHide (`THEOS_PACKAGE_SCHEME=roothide`) and Rootless (`THEOS_PACKAGE_SCHEME=rootless`) `.deb` bundles.
+3. It verifies the RootHide `arm64e` Mach-O CPU subtype **`0x80000002`** on both `IOS18ClassicUI.dylib` and `IOS18ClassicIcons.dylib`, confirms `IOS18ClassicIcons.dylib` has zero `UIKit` / `libsubstrate` / `libellekit` linkage, and verifies the Rootless `arm64` package layout.
+4. It uploads both `IOS18ClassicUI-roothide-deb` and `IOS18ClassicUI-rootless-deb` artifacts.
 
 ### Runtime Diagnostic Flags
 
@@ -96,6 +98,10 @@ ios18-ui-restoration-spec/
 │   ├── ControlCenter.x              # Control Center materials, geometry & runtime hooks
 │   ├── ClassicApps.x                # Phone, Calculator, Safari & Apple Music iOS 18.5 UI restoration
 │   ├── IconServicesTweak.m          # Pure-ObjC unified icon, symbol & two-stage bevel-stripping pipeline
+│   ├── IconIndex.h                  # Light and dark PNG paths for the current icon directory
+│   ├── IconRenderKey.h              # Exact local render parameters and icon identity
+│   ├── IconMaskBounds.h             # Alpha mask bounds in image memory
+│   ├── IconBevel.h                  # Static highlight detection and in-place projection
 │   ├── FlatStack.h                  # O(1)-indexed CoreUI .iconstack flat CSI renderer (zero UIKit)
 │   └── layout/
 ├── docs/
@@ -112,6 +118,10 @@ ios18-ui-restoration-spec/
 ├── tools/
 │   ├── README.md
 │   ├── objc_header_diff.py          # Clean-room ObjC header/symbol diff tool
+│   ├── test_icon_mask.c
+│   ├── test_icon_bevel.c
+│   ├── test_icon_cache.m
+│   ├── test_icon_prefs.m
 │   ├── test_objc_header_diff.py
 │   ├── icon_stack_audit.py          # CoreUI Assets.car .iconstack auditor
 │   ├── measure_icon_geometry.py     # Icon geometry measurement helper

@@ -19,14 +19,6 @@
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"应用" style:UIBarButtonItemStylePlain target:self action:@selector(applyChanges)];
     self.values = [NSMutableDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath] ?:
                   [NSMutableDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath] ?: [NSMutableDictionary dictionary];
-    NSData *data = [NSData dataWithBytesNoCopy:AGSchema length:AGSchema_len freeWhenDone:NO];
-    NSDictionary *schema = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
-    NSArray *items = schema[@"items"];
-    NSMutableArray *groups = [NSMutableArray array];
-    for (NSDictionary *item in items) {
-        if ([item[@"cell"] isEqual:@"PSGroupCell"]) [groups addObject:[NSMutableArray array]];
-        [groups.lastObject addObject:item];
-    }
     if (self.compact) {
         self.tableView.scrollEnabled = NO;
         self.tableView.backgroundColor = UIColor.clearColor;
@@ -39,6 +31,19 @@
             @{@"label":@"应用更改并注销主屏幕", @"action":@"applyAndRespring"}]];
         return;
     }
+    // The embedded schema is constant and the compact panel does not need it.
+    static NSArray *groups;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSData *data = [NSData dataWithBytesNoCopy:AGSchema length:AGSchema_len freeWhenDone:NO];
+        NSDictionary *schema = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
+        NSMutableArray *parsed = [NSMutableArray array];
+        for (NSDictionary *item in schema[@"items"]) {
+            if ([item[@"cell"] isEqual:@"PSGroupCell"]) [parsed addObject:[NSMutableArray array]];
+            [parsed.lastObject addObject:item];
+        }
+        groups = [parsed copy];
+    });
     self.groups = groups;
     if (!groups.count) self.title = @"无法读取 AntiGlass 配置";
 }
@@ -52,38 +57,49 @@
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSDictionary *item = self.groups[ip.section][ip.row+1];
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    NSString *key = item[@"key"];
+    NSString *reuse = key ? @"AGSwitch" : @"AGAction";
+    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:reuse];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuse];
+        if (key) {
+            UISwitch *toggle = [UISwitch new];
+            [toggle addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+    }
     UIListContentConfiguration *label = cell.defaultContentConfiguration;
     label.text = item[@"label"];
     label.textProperties.numberOfLines = 0;
-    NSString *key = item[@"key"];
     if (key) {
-        UISwitch *toggle = [UISwitch new];
+        UISwitch *toggle = (UISwitch *)cell.accessoryView;
         toggle.accessibilityIdentifier = key;
         toggle.accessibilityLabel = label.text;
         toggle.on = [self.values[key] ?: item[@"default"] boolValue];
-        [toggle addTarget:self action:@selector(change:) forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if ([item[@"action"] isEqual:@"details"]) {
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else label.textProperties.color = UIColor.systemBlueColor;
+    } else {
+        BOOL details = [item[@"action"] isEqual:@"details"];
+        cell.accessoryType = details ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+        if (!details) label.textProperties.color = UIColor.systemBlueColor;
+    }
     cell.contentConfiguration = label;
     return cell;
 }
 - (BOOL)saveValues:(NSMutableDictionary *)next {
-    IOS18SyncPrefsMirror(next);
-    BOOL mirrored = [[NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath] isEqual:next];
-    BOOL saved = [next writeToFile:kIOS18PrefsCanonicalPath atomically:YES];
-    if (!saved && (!mirrored || [[NSFileManager defaultManager] fileExistsAtPath:kIOS18PrefsCanonicalPath])) {
-        IOS18SyncPrefsMirror(self.values);
+    if ([self.values isEqual:next]) return YES;
+    NSData *data = IOS18SerializePrefs(next);
+    BOOL saved = data.length && [data writeToFile:kIOS18PrefsCanonicalPath atomically:YES];
+    // A mirror-only save is valid only if there is no older canonical copy.
+    BOOL mirrored = (saved || ![[NSFileManager defaultManager] fileExistsAtPath:kIOS18PrefsCanonicalPath])
+        && IOS18WritePrefsMirror(data, kIOS18PrefsMirrorPath);
+    if (!saved && !mirrored) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"无法保存设置" message:@"请检查偏好设置文件权限。" preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:a animated:YES completion:nil];
         return NO;
     }
+    IOS18PostPrefsChange(self.values, next);
     self.values = next;
-    notify_post(kIOS18PrefsChangedNotify);
     return YES;
 }
 - (void)change:(UISwitch *)sender {
@@ -103,8 +119,7 @@
                     if (item[@"key"]) [next removeObjectForKey:item[@"key"]];
             if ([self saveValues:next]) [self.tableView reloadData];
         } else {
-            notify_post("com.ios18spec.classicui.purgeIcons");
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC/2), dispatch_get_main_queue(), ^{ notify_post(kIOS18RespringNotify); });
+            IOS18ApplyAndRespring(NSEC_PER_SEC / 2);
         }
     }]];
     [self presentViewController:a animated:YES completion:nil];
@@ -120,8 +135,7 @@
     if ([action isEqual:@"applyAndRespring"]) [self applyChanges];
     if ([action isEqual:@"resetAllDefaults"]) [self confirmReset:YES];
     if ([action isEqual:@"purgeIconCaches"]) {
-        notify_post("com.ios18spec.classicui.purgeIcons");
-        notify_post("com.ios18spec.classicui.refreshSpringBoard");
+        IOS18RefreshIconCaches();
     }
 }
 

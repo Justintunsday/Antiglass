@@ -116,8 +116,8 @@ static void IOS18StyleMediaActivity(UIView *content) {
         sPlatterCls = NSClassFromString(@"NCPlatterView");
         sMTCls = NSClassFromString(@"MTMaterialView");
     });
-    if (!content || !sCustomContentCls || ![content isKindOfClass:sCustomContentCls] ||
-        !IOS18IsPlayerHost(content)) return;
+    // Callers have already identified the player (descriptor or child marker).
+    if (!content || !sCustomContentCls || ![content isKindOfClass:sCustomContentCls]) return;
     UIView *platter = content.superview;
     if (!sPlatterCls || ![platter isKindOfClass:sPlatterCls]) return;
 
@@ -610,7 +610,9 @@ static void IOS18StyleMediaActivity(UIView *content) {
     if (![descriptor respondsToSelector:@selector(platterTargetBundleIdentifier)]) return;
     NSString *bid = [descriptor platterTargetBundleIdentifier];
     if (![bid isEqualToString:@"com.apple.MediaRemoteUI"]) return;
-    objc_setAssociatedObject(view, &IOS18PlayerMarker, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!objc_getAssociatedObject(view, &IOS18PlayerMarker)) {
+        objc_setAssociatedObject(view, &IOS18PlayerMarker, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     IOS18StyleMediaActivity(view.superview);
 }
 %end

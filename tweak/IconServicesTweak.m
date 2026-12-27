@@ -44,18 +44,26 @@
 #import <math.h>
 #import <string.h>
 #import <stdatomic.h>
+#import <time.h>
 
 #import "FlatStack.h"
+#import "IconBevel.h"
+#import "IconIndex.h"
+#import "IconRenderKey.h"
 #import "Prefs.h"
 
-static BOOL kISClassicEnabled = YES;
-static uint32_t kISFeatureMask = IOS18FeatDefaultMask;
-static BOOL kISDebugLog = NO;
+// Background preference callbacks and concurrent image requests share one
+// scalar snapshot. The does-this-feature-apply path needs a single load.
+static _Atomic(uint32_t) sISFeatureMask = IOS18FeatDefaultMask;
 static BOOL kIsIconServicesAgent = NO;
 static NSString *kISProcessName = nil;
 
+static inline uint32_t IOS18ISFeatureMask(void) {
+    return atomic_load_explicit(&sISFeatureMask, memory_order_relaxed);
+}
+
 static inline BOOL IOS18ISFeatOn(uint32_t feat) {
-    return kISClassicEnabled && ((kISFeatureMask & feat) != 0);
+    return (IOS18ISFeatureMask() & feat) != 0;
 }
 
 static NSString *const kIOS18IconsCacheDir =
@@ -64,10 +72,9 @@ static NSString *const kIOS18CacheStampFile = @".antiglass-stamp";
 static NSString *const kIOS18PackageVersion = @"1:0.1~beta1";
 static NSString *const kIOS18SandboxIconsDir = @"/private/var/tmp/ios18spec-icons";
 static const char *const kIOS18AgentActiveNotify = "com.ios18spec.classicui.agentActive";
-static const char *const kIOS18PurgeNotify = "com.ios18spec.classicui.purgeIcons";
 
 static void IOS18ISLog(NSString *line) {
-    if (!kISDebugLog || !line.length) return;
+    if (!IOS18ISFeatOn(IOS18FeatDebugLog) || !line.length) return;
     FILE *fp = fopen("/private/var/tmp/ios18spec-iconservices.log", "a");
     if (fp) {
         fprintf(fp, "[%d:%s] %s\n", (int)getpid(),
@@ -107,114 +114,50 @@ static BOOL IOS18IsIconServicesAgentActive(void) {
 }
 
 // ----------------------------------------------------------------------------
-// Sandbox-safe resolution & O(1) indexed bundle-ID sets of classic system icons
-// (Eliminates all per-app access() syscalls for 3rd-party bundle identifiers)
-// ----------------------------------------------------------------------------
+// Sandbox-safe lookup of prebuilt light and dark paths. A failed probe is
+// retried on demand after two seconds. No timer runs while the app is idle.
 static os_unfair_lock sIconsIndexLock = OS_UNFAIR_LOCK_INIT;
-static NSString *sIndexedIconsDir = nil;
-static NSSet<NSString *> *sLightIconIDs = nil;
-static NSSet<NSString *> *sDarkIconIDs = nil;
-static CFAbsoluteTime sLastDirProbe = 0;
+static IOS18ClassicIconIndex *sIconsIndex;
+static uint64_t sNextDirProbe;
 
 static void IOS18InvalidateClassicIconsIndex(void) {
     os_unfair_lock_lock(&sIconsIndexLock);
-    sIndexedIconsDir = nil;
-    sLightIconIDs = nil;
-    sDarkIconIDs = nil;
-    sLastDirProbe = 0;
+    sIconsIndex = nil;
+    sNextDirProbe = 0;
     os_unfair_lock_unlock(&sIconsIndexLock);
 }
 
-static BOOL IOS18DirHasClassicIcons(NSString *dir) {
-    if (!dir.length) return NO;
-    NSString *probe = [dir stringByAppendingPathComponent:@"com.apple.Preferences.png"];
-    if (access(probe.fileSystemRepresentation, R_OK) == 0) return YES;
-    NSArray<NSString *> *entries = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
-    for (NSString *e in entries) {
-        if ([e hasSuffix:@".png"]) {
-            NSString *full = [dir stringByAppendingPathComponent:e];
-            if (access(full.fileSystemRepresentation, R_OK) == 0) return YES;
+static NSArray<NSString *> *IOS18IconDirectories(void) {
+    static NSArray<NSString *> *directories;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableOrderedSet<NSString *> *candidates = [NSMutableOrderedSet orderedSetWithCapacity:5];
+        Dl_info info;
+        if (dladdr((const void *)IOS18ISLog, &info) && info.dli_fname) {
+            NSString *root = [NSString stringWithUTF8String:info.dli_fname];
+            for (int i = 0; i < 4; ++i) root = root.stringByDeletingLastPathComponent;
+            if (root.length > 1) {
+                [candidates addObject:[root stringByAppendingPathComponent:@"Library/Application Support/IOS18ClassicUI/Icons"]];
+            }
         }
-    }
-    return NO;
+        [candidates addObject:kIOS18SandboxIconsDir];
+        [candidates addObject:@"/var/jb/Library/Application Support/IOS18ClassicUI/Icons"];
+        [candidates addObject:@"/Library/Application Support/IOS18ClassicUI/Icons"];
+        [candidates addObject:@"/var/mobile/Library/IOS18Icons"];
+        directories = candidates.array;
+    });
+    return directories;
 }
 
-static void IOS18EnsureClassicIconsIndexLocked(void) {
-    if (sIndexedIconsDir) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (sLastDirProbe > 0 && (now - sLastDirProbe) < 2.0) return;
-    sLastDirProbe = now;
-
-    NSMutableArray<NSString *> *cands = [NSMutableArray arrayWithCapacity:5];
-    Dl_info info;
-    if (dladdr((const void *)IOS18ISLog, &info) && info.dli_fname) {
-        NSString *dylibPath = [NSString stringWithUTF8String:info.dli_fname];
-        NSString *root = [[[[dylibPath stringByDeletingLastPathComponent]
-            stringByDeletingLastPathComponent]
-            stringByDeletingLastPathComponent]
-            stringByDeletingLastPathComponent];
-        if (root.length > 1) {
-            [cands addObject:[root stringByAppendingPathComponent:@"Library/Application Support/IOS18ClassicUI/Icons"]];
-        }
-    }
-    [cands addObject:kIOS18SandboxIconsDir];
-    [cands addObject:@"/var/jb/Library/Application Support/IOS18ClassicUI/Icons"];
-    [cands addObject:@"/Library/Application Support/IOS18ClassicUI/Icons"];
-    [cands addObject:@"/var/mobile/Library/IOS18Icons"];
-
-    NSString *found = nil;
-    for (NSString *cand in cands) {
-        if (IOS18DirHasClassicIcons(cand)) {
-            found = [cand copy];
-            break;
-        }
-    }
-    if (!found) return;
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableSet<NSString *> *light = [NSMutableSet setWithCapacity:48];
-    for (NSString *e in [fm contentsOfDirectoryAtPath:found error:nil]) {
-        if (e.length > 4 && [e hasSuffix:@".png"]) {
-            [light addObject:[e substringToIndex:e.length - 4]];
-        }
-    }
-    NSMutableSet<NSString *> *dark = [NSMutableSet setWithCapacity:48];
-    NSString *darkDir = [found stringByAppendingPathComponent:@"dark"];
-    for (NSString *e in [fm contentsOfDirectoryAtPath:darkDir error:nil]) {
-        if (e.length > 4 && [e hasSuffix:@".png"]) {
-            [dark addObject:[e substringToIndex:e.length - 4]];
-        }
-    }
-    sIndexedIconsDir = found;
-    sLightIconIDs = [light copy];
-    sDarkIconIDs = [dark copy];
-}
-
-static NSString *IOS18ClassicIconsDir(void) {
+static IOS18ClassicIconIndex *IOS18CurrentClassicIcons(void) {
     os_unfair_lock_lock(&sIconsIndexLock);
-    IOS18EnsureClassicIconsIndexLocked();
-    NSString *dir = sIndexedIconsDir;
+    if (!sIconsIndex && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= sNextDirProbe) {
+        sIconsIndex = [IOS18ClassicIconIndex indexForDirectories:IOS18IconDirectories()];
+        if (!sIconsIndex) sNextDirProbe = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 2 * NSEC_PER_SEC;
+    }
+    IOS18ClassicIconIndex *snapshot = sIconsIndex;
     os_unfair_lock_unlock(&sIconsIndexLock);
-    return dir;
-}
-
-static NSString *IOS18IconsSignature(NSString *dir) {
-    if (!dir.length) return @"none";
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *light = [fm contentsOfDirectoryAtPath:dir error:nil];
-    NSUInteger lCount = 0;
-    for (NSString *f in light) {
-        if ([f hasSuffix:@".png"]) lCount++;
-    }
-    NSString *darkDir = [dir stringByAppendingPathComponent:@"dark"];
-    NSArray<NSString *> *dark = [fm contentsOfDirectoryAtPath:darkDir error:nil];
-    NSUInteger dCount = 0;
-    for (NSString *f in dark) {
-        if ([f hasSuffix:@".png"]) dCount++;
-    }
-    struct stat st;
-    long long mtime = (stat(dir.fileSystemRepresentation, &st) == 0) ? (long long)st.st_mtime : 0;
-    return [NSString stringWithFormat:@"%lu:%lu:%lld", (unsigned long)lCount, (unsigned long)dCount, mtime];
+    return snapshot;
 }
 
 // ----------------------------------------------------------------------------
@@ -243,17 +186,17 @@ static void IOS18PurgeIconsCacheDirectory(NSString *newStamp, BOOL exitAfterPurg
 }
 
 static NSString *IOS18CacheStampForCurrentState(void) {
-    uint32_t iconBits = kISClassicEnabled ? (kISFeatureMask & IOS18FeatIconPipelineMask) : 0;
+    uint32_t iconBits = IOS18ISFeatureMask() & IOS18FeatIconPipelineMask;
     if (iconBits == 0) {
         return [NSString stringWithFormat:@"antiglass:%@:r3:off", kIOS18PackageVersion];
     }
-    NSString *sig = (iconBits & IOS18FeatClassicSystemIcons) ? IOS18IconsSignature(IOS18ClassicIconsDir()) : @"nosys";
+    NSString *sig = (iconBits & IOS18FeatClassicSystemIcons) ? (IOS18CurrentClassicIcons().signature ?: @"none") : @"nosys";
     return [NSString stringWithFormat:@"antiglass:%@:r3:m%02x:%@", kIOS18PackageVersion, (unsigned)(iconBits >> 2), sig];
 }
 
 static void IOS18ValidateOrPurgeIconsCache(void) {
     NSString *expected = IOS18CacheStampForCurrentState();
-    BOOL active = kISClassicEnabled && ((kISFeatureMask & IOS18FeatIconPipelineMask) != 0);
+    BOOL active = IOS18ISFeatOn(IOS18FeatIconPipelineMask);
     NSString *stampPath = [kIOS18IconsCacheDir stringByAppendingPathComponent:kIOS18CacheStampFile];
     NSString *current = [NSString stringWithContentsOfFile:stampPath encoding:NSUTF8StringEncoding error:nil];
     if (![current isEqualToString:expected]) {
@@ -286,19 +229,50 @@ static void IOS18ValidateOrPurgeIconsCache(void) {
 }
 @end
 
-static NSCache<NSString *, IOS18CGImageBox *> *IOS18DecodedPNGCache(void) {
-    static NSCache<NSString *, IOS18CGImageBox *> *sCache = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        sCache = [[NSCache alloc] init];
-        sCache.countLimit = 96;
-    });
-    return sCache;
+// Account for decoded bytes, including row padding. Keep the item limits for
+// tiny images and skip entries that would consume the entire cache by themselves.
+static const NSUInteger kIOS18ImageCacheBudget = 16u * 1024u * 1024u;
+static NSUInteger IOS18ImageCost(CGImageRef image) {
+    if (!image) return 0;
+    size_t row = CGImageGetBytesPerRow(image), height = CGImageGetHeight(image);
+    if (!row || height > kIOS18ImageCacheBudget / row) return 0;
+    return row * height;
+}
+
+// Capture the same cache for the entire request. Swapping it on purge
+// prevents a render that is already running from refilling the new cache.
+static os_unfair_lock sImageCacheLock = OS_UNFAIR_LOCK_INIT;
+static NSCache *sDecodedPNGs, *sLocalImages;
+
+static NSCache *IOS18ImageCache(NSCache *__strong *slot, NSUInteger countLimit) {
+    os_unfair_lock_lock(&sImageCacheLock);
+    NSCache *cache = *slot;
+    if (!cache) {
+        cache = [[NSCache alloc] init];
+        cache.countLimit = countLimit;
+        cache.totalCostLimit = kIOS18ImageCacheBudget;
+        *slot = cache;
+    }
+    os_unfair_lock_unlock(&sImageCacheLock);
+    return cache;
+}
+
+static void IOS18ResetImageCaches(BOOL includePNGs) {
+    os_unfair_lock_lock(&sImageCacheLock);
+    NSCache *oldImages = sLocalImages;
+    NSCache *oldPNGs = includePNGs ? sDecodedPNGs : nil;
+    sLocalImages = nil;
+    if (includePNGs) sDecodedPNGs = nil;
+    os_unfair_lock_unlock(&sImageCacheLock);
+    // Dispose outside the lock, without creating caches in idle clients.
+    [oldImages removeAllObjects];
+    [oldPNGs removeAllObjects];
 }
 
 static CGImageRef IOS18LoadPNGAtPath(NSString *path) CF_RETURNS_RETAINED {
     if (!path.length) return NULL;
-    IOS18CGImageBox *cached = [IOS18DecodedPNGCache() objectForKey:path];
+    NSCache *cache = IOS18ImageCache(&sDecodedPNGs, 96);
+    IOS18CGImageBox *cached = [cache objectForKey:path];
     if (cached && cached.image) {
         return CGImageRetain(cached.image);
     }
@@ -307,9 +281,10 @@ static CGImageRef IOS18LoadPNGAtPath(NSString *path) CF_RETURNS_RETAINED {
     if (!src) return NULL;
     CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
     CFRelease(src);
-    if (img) {
+    NSUInteger cost = IOS18ImageCost(img);
+    if (cost && cost < kIOS18ImageCacheBudget) {
         IOS18CGImageBox *box = [[IOS18CGImageBox alloc] initWithCGImage:img];
-        if (box) [IOS18DecodedPNGCache() setObject:box forKey:path];
+        if (box) [cache setObject:box forKey:path cost:cost];
     }
     return img;
 }
@@ -366,150 +341,6 @@ static id IOS18WrapCGImageInIFImage(CGImageRef cgImg, double scale) {
 // gradients, background grids, colors, and foreground artwork without dimming,
 // blurring, or cropping.
 // ----------------------------------------------------------------------------
-static inline uint8_t IOS18ClampU8(double v) {
-    if (v <= 0.0) return 0;
-    if (v >= 255.0) return 255;
-    return (uint8_t)(v + 0.5);
-}
-
-static inline void IOS18SampleBilinearBGRA(const uint8_t *buf, size_t stride, size_t N,
-                                           double fx, double fy,
-                                           double *outB, double *outG, double *outR, double *outA) {
-    double maxCoord = (double)(N - 1);
-    if (fx < 0.0) fx = 0.0; else if (fx > maxCoord) fx = maxCoord;
-    if (fy < 0.0) fy = 0.0; else if (fy > maxCoord) fy = maxCoord;
-
-    size_t x0 = (size_t)fx;
-    size_t y0 = (size_t)fy;
-    size_t x1 = (x0 + 1 < N) ? (x0 + 1) : x0;
-    size_t y1 = (y0 + 1 < N) ? (y0 + 1) : y0;
-    double tx = fx - (double)x0;
-    double ty = fy - (double)y0;
-    double omx = 1.0 - tx;
-    double omy = 1.0 - ty;
-    double w00 = omx * omy;
-    double w10 = tx * omy;
-    double w01 = omx * ty;
-    double w11 = tx * ty;
-
-    const uint8_t *p00 = buf + y0 * stride + x0 * 4;
-    const uint8_t *p10 = buf + y0 * stride + x1 * 4;
-    const uint8_t *p01 = buf + y1 * stride + x0 * 4;
-    const uint8_t *p11 = buf + y1 * stride + x1 * 4;
-
-    *outB = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
-    *outG = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
-    *outR = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
-    *outA = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
-}
-
-static inline void IOS18SampleNormLumAlpha(const uint8_t *buf, size_t stride, size_t N,
-                                           double nx, double ny, double *outLum, double *outAlpha) {
-    double b, g, r, a;
-    IOS18SampleBilinearBGRA(buf, stride, N, nx * (double)(N - 1), ny * (double)(N - 1), &b, &g, &r, &a);
-    *outLum = 0.299 * r + 0.587 * g + 0.114 * b;
-    *outAlpha = a;
-}
-
-static void IOS18DiagBevelMetrics(const uint8_t *buf, size_t stride, size_t N, int corner,
-                                  double *outInLum, double *outPeakHi) {
-    static const double kOutT[3] = { 0.028, 0.034, 0.040 };
-    static const double kInT[3]  = { 0.095, 0.105, 0.115 };
-    static const double kBandT[7] = { 0.050, 0.054, 0.058, 0.062, 0.066, 0.070, 0.074 };
-
-    double outSum = 0.0, inSum = 0.0, maxBand = -1e9;
-    for (int i = 0; i < 3; i++) {
-        double t = kOutT[i], l = 0.0, a = 0.0;
-        double nx = (corner == 0 || corner == 3) ? t : (1.0 - t);
-        double ny = (corner == 0 || corner == 2) ? t : (1.0 - t);
-        IOS18SampleNormLumAlpha(buf, stride, N, nx, ny, &l, &a);
-        outSum += l;
-    }
-    for (int i = 0; i < 3; i++) {
-        double t = kInT[i], l = 0.0, a = 0.0;
-        double nx = (corner == 0 || corner == 3) ? t : (1.0 - t);
-        double ny = (corner == 0 || corner == 2) ? t : (1.0 - t);
-        IOS18SampleNormLumAlpha(buf, stride, N, nx, ny, &l, &a);
-        inSum += l;
-    }
-    for (int i = 0; i < 7; i++) {
-        double t = kBandT[i], l = 0.0, a = 0.0;
-        double nx = (corner == 0 || corner == 3) ? t : (1.0 - t);
-        double ny = (corner == 0 || corner == 2) ? t : (1.0 - t);
-        IOS18SampleNormLumAlpha(buf, stride, N, nx, ny, &l, &a);
-        if (l > maxBand) maxBand = l;
-    }
-    double outL = outSum / 3.0;
-    double inL  = inSum / 3.0;
-    if (outInLum) *outInLum = inL;
-    if (outPeakHi) *outPeakHi = maxBand - fmax(outL, inL);
-}
-
-static BOOL IOS18EvaluateBevelSignature(const uint8_t *buf, size_t stride, size_t N,
-                                        BOOL prescreen,
-                                        BOOL *outSigStd, BOOL *outSigWhite,
-                                        double *outTlHi, double *outBrHi, double *outTrHi, double *outBlHi) {
-    double l1 = 0.0, a1 = 0.0, l2 = 0.0, a2 = 0.0;
-    IOS18SampleNormLumAlpha(buf, stride, N, 0.03, 0.03, &l1, &a1);
-    IOS18SampleNormLumAlpha(buf, stride, N, 0.97, 0.97, &l2, &a2);
-    if (a1 < (prescreen ? 170.0 : 200.0) || a2 < (prescreen ? 170.0 : 200.0)) {
-        return NO;
-    }
-
-    double tlIn = 0.0, tlHi = 0.0, brHi = 0.0, trHi = 0.0, blHi = 0.0;
-    IOS18DiagBevelMetrics(buf, stride, N, 0, &tlIn, &tlHi);
-    IOS18DiagBevelMetrics(buf, stride, N, 1, NULL, &brHi);
-    IOS18DiagBevelMetrics(buf, stride, N, 2, NULL, &trHi);
-    IOS18DiagBevelMetrics(buf, stride, N, 3, NULL, &blHi);
-
-    double minDiag = fmin(tlHi, brHi);
-    double maxOffDiag = fmax(trHi, blHi);
-    BOOL sigStd = prescreen
-        ? (tlHi >= 9.0 && brHi >= 9.0 && (minDiag > maxOffDiag + 6.0))
-        : (tlHi >= 14.0 && brHi >= 14.0 && (minDiag > maxOffDiag + 10.0));
-
-    BOOL sigWhite = NO;
-    if (!sigStd && tlIn >= (prescreen ? 240.0 : 245.0) &&
-        brHi >= (prescreen ? 6.0 : 10.0) &&
-        (brHi > maxOffDiag + (prescreen ? 4.0 : 7.0))) {
-        if (prescreen) {
-            sigWhite = YES;
-        } else {
-            static const double kEdgeX[5] = { 0.35, 0.425, 0.50, 0.575, 0.65 };
-            static const double kRimY[4]  = { 0.996, 0.992, 0.986, 0.980 };
-            double botIn = 0.0;
-            for (int i = 0; i < 5; i++) {
-                double l = 0.0, a = 0.0;
-                IOS18SampleNormLumAlpha(buf, stride, N, kEdgeX[i], 0.955, &l, &a);
-                botIn += l;
-            }
-            botIn /= 5.0;
-            double botRim = -1e9;
-            for (int j = 0; j < 4; j++) {
-                double s = 0.0;
-                for (int i = 0; i < 5; i++) {
-                    double l = 0.0, a = 0.0;
-                    IOS18SampleNormLumAlpha(buf, stride, N, kEdgeX[i], kRimY[j], &l, &a);
-                    s += l;
-                }
-                s /= 5.0;
-                if (s > botRim) botRim = s;
-            }
-            if ((botRim - botIn) >= 3.5) {
-                sigWhite = YES;
-            }
-        }
-    }
-
-    if (outSigStd) *outSigStd = sigStd;
-    if (outSigWhite) *outSigWhite = sigWhite;
-    if (outTlHi) *outTlHi = tlHi;
-    if (outBrHi) *outBrHi = brHi;
-    if (outTrHi) *outTrHi = trHi;
-    if (outBlHi) *outBlHi = blHi;
-    return sigStd || sigWhite;
-}
-
 static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize targetSize, double targetScale) CF_RETURNS_RETAINED {
     if (!src) return NULL;
     size_t srcW = CGImageGetWidth(src);
@@ -519,12 +350,10 @@ static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize tar
     size_t N = 256;
     if (isfinite(targetSize.width) && isfinite(targetSize.height) && isfinite(targetScale) &&
         targetSize.width > 0.0 && targetSize.height > 0.0 && targetScale > 0.0) {
-        size_t reqPx = (size_t)ceil(fmax(targetSize.width, targetSize.height) * targetScale);
-        N = (reqPx < 128) ? 128 : reqPx;
+        double reqPx = ceil(fmax(targetSize.width, targetSize.height) * targetScale);
+        N = (size_t)fmin(512.0, fmax(128.0, reqPx));
     }
     if (N > srcW) N = srcW;
-    if (N > 512) N = 512;
-    if (N < 48) return NULL;
 
     CGColorSpaceRef srcCS = CGImageGetColorSpace(src);
     CGColorSpaceRef cs = (srcCS && CGColorSpaceGetModel(srcCS) == kCGColorSpaceModelRGB)
@@ -586,76 +415,18 @@ static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize tar
         return NULL;
     }
 
-    BOOL sigStd = NO, sigWhite = NO;
+    bool sigStd = false, sigWhite = false;
     double tlHi = 0.0, brHi = 0.0, trHi = 0.0, blHi = 0.0;
     if (!IOS18EvaluateBevelSignature(buf, stride, N, NO, &sigStd, &sigWhite, &tlHi, &brHi, &trHi, &blHi)) {
         CGContextRelease(ctx);
         return NULL;
     }
 
-    size_t totalBytes = stride * N;
-    uint8_t *copy = (uint8_t *)malloc(totalBytes);
-    if (!copy) {
-        CGContextRelease(ctx);
-        return NULL;
-    }
-    memcpy(copy, buf, totalBytes);
-
-    double cx = 0.5 * (double)(N - 1);
-    double cy = 0.5 * (double)(N - 1);
-    double inset = 0.026 * (double)N;
-    double rc = 0.205 * (double)N;
-    double rcSq = rc * rc;
-    double halfBox = 0.5 * (double)N - inset - rc;
-    double targetR = rc - 0.002 * (double)N;
-
-    for (size_t y = 0; y < N; y++) {
-        double dy = (double)y - cy;
-        double ady = fabs(dy);
-        double qy = ady - halfBox;
-        double oy = (qy > 0.0) ? qy : 0.0;
-        uint8_t *rowOut = buf + y * stride;
-
-        // Compute interior horizontal skip range where dist <= rc (eliminates ~85% of hypot() calls!)
-        double skipAdxMax = -1.0;
-        if (oy <= rc) {
-            skipAdxMax = halfBox + ((oy == 0.0) ? rc : sqrt(fmax(0.0, rcSq - oy * oy))) - 1e-6;
-        }
-
-        for (size_t x = 0; x < N; x++) {
-            double dx = (double)x - cx;
-            double adx = fabs(dx);
-            if (adx <= skipAdxMax) {
-                // Jump straight past the untouched interior span to the right rim
-                double rightStart = floor(cx + skipAdxMax);
-                if (rightStart > (double)x) {
-                    x = (rightStart < (double)N) ? (size_t)rightStart : (N - 1);
-                }
-                continue;
-            }
-            double qx = adx - halfBox;
-            double ox = (qx > 0.0) ? qx : 0.0;
-            double dist = hypot(ox, oy);
-            if (dist > rc) {
-                double sc = targetR / dist;
-                double sx = cx + ((dx >= 0.0 ? 1.0 : -1.0) * ((qx > 0.0) ? (halfBox + ox * sc) : adx));
-                double sy = cy + ((dy >= 0.0 ? 1.0 : -1.0) * ((qy > 0.0) ? (halfBox + oy * sc) : ady));
-                double b, g, r, a;
-                IOS18SampleBilinearBGRA(copy, stride, N, sx, sy, &b, &g, &r, &a);
-                uint8_t *dst = rowOut + x * 4;
-                dst[0] = IOS18ClampU8(b);
-                dst[1] = IOS18ClampU8(g);
-                dst[2] = IOS18ClampU8(r);
-                dst[3] = IOS18ClampU8(a);
-            }
-        }
-    }
-
-    free(copy);
+    IOS18RemoveBevelBGRA(buf, stride, N);
     CGImageRef outImg = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
 
-    if (outImg && kISDebugLog) {
+    if (outImg && IOS18ISFeatOn(IOS18FeatDebugLog)) {
         IOS18ISLog([NSString stringWithFormat:@"debeveled static Icon Composer bitmap %zux%zu->%zux%zu (std=%d white=%d tl=%.1f br=%.1f tr=%.1f bl=%.1f)",
                     srcW, srcH, N, N, (int)sigStd, (int)sigWhite, tlHi, brHi, trHi, blHi]);
     }
@@ -695,6 +466,7 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 }
 
 @interface IOS18ClassicAppIconResource : NSObject
+@property (nonatomic, strong) NSObject *indexToken;
 @property (nonatomic, copy)   NSString *bundleIdentifier;
 @property (nonatomic, copy)   NSString *lightPath;
 @property (nonatomic, copy)   NSString *darkPath;
@@ -745,10 +517,8 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
     }
     if (!src) return nil;
 
-    size_t pxW = (size_t)ceil(size.width * scale);
-    size_t pxH = (size_t)ceil(size.height * scale);
-    if (pxW < 16) pxW = 16; else if (pxW > 1024) pxW = 1024;
-    if (pxH < 16) pxH = 16; else if (pxH > 1024) pxH = 1024;
+    size_t pxW = (size_t)fmin(1024.0, fmax(16.0, ceil(size.width * scale)));
+    size_t pxH = (size_t)fmin(1024.0, fmax(16.0, ceil(size.height * scale)));
 
     CGContextRef ctx = CGBitmapContextCreate(
         NULL, pxW, pxH, 8, 0, IOS18DisplayP3Space(),
@@ -795,26 +565,19 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 
 @end
 
-static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(NSString *bid) {
-    if (!IOS18ISFeatOn(IOS18FeatClassicSystemIcons) || !bid.length) return nil;
-    // Keep Calendar dynamic across every surface
-    if ([bid isEqualToString:@"com.apple.mobilecal"]) return nil;
-
-    os_unfair_lock_lock(&sIconsIndexLock);
-    IOS18EnsureClassicIconsIndexLocked();
-    NSString *dir = sIndexedIconsDir;
-    BOOL hasLight = [sLightIconIDs containsObject:bid];
-    BOOL hasDark  = [sDarkIconIDs containsObject:bid];
-    os_unfair_lock_unlock(&sIconsIndexLock);
-
-    if (!dir.length || (!hasLight && !hasDark)) return nil;
+static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(IOS18ClassicIconIndex *index, NSString *bid) {
+    // Keep Calendar dynamic across every surface.
+    if (!index || !bid.length || [bid isEqualToString:@"com.apple.mobilecal"]) return nil;
+    NSString *light = index.lightPaths[bid];
+    NSString *dark = index.darkPaths[bid];
+    if (!light && !dark) return nil;
 
     IOS18ClassicAppIconResource *res = [[IOS18ClassicAppIconResource alloc] init];
+    res.indexToken = index.token;
     res.bundleIdentifier = bid;
-    res.lightPath = hasLight ? [dir stringByAppendingPathComponent:[bid stringByAppendingString:@".png"]] : nil;
-    res.darkPath  = hasDark  ? [[dir stringByAppendingPathComponent:@"dark"]
-                                stringByAppendingPathComponent:[bid stringByAppendingString:@".png"]] : nil;
-    res.platform  = 4; // IFPlatformIOS
+    res.lightPath = light;
+    res.darkPath = dark;
+    res.platform = 4; // IFPlatformIOS
     return res;
 }
 
@@ -832,25 +595,6 @@ static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(NSStri
 - (void)setResourceType:(NSUInteger)type;
 - (void)setSuggestedRecipe:(id)recipe;
 - (instancetype)initWithResource:(id)resource templateResource:(id)templateResource;
-@end
-
-@protocol IOS18ISDescriptorProto <NSObject>
-@optional
-- (NSInteger)appearance;
-- (NSInteger)appearanceVariant;
-- (CGSize)size;
-- (double)scale;
-- (NSUInteger)shape;
-- (BOOL)drawBorder;
-- (BOOL)shouldApplyMask;
-- (BOOL)templateVariant;
-- (NSUInteger)specialIconOptions;
-- (NSUInteger)background;
-- (NSUInteger)badgeOptions;
-- (NSInteger)contrast;
-- (NSInteger)vibrancy;
-- (id)tintColor;
-- (id)digest;
 @end
 
 @protocol IOS18ISAssetCatalogProto <NSObject>
@@ -879,7 +623,6 @@ static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(NSStri
 - (void)setIcon:(id)icon;
 - (void)setImageDescriptor:(id)descriptor;
 - (id)generateImage;
-- (id)digest;
 @end
 
 // ----------------------------------------------------------------------------
@@ -952,20 +695,13 @@ static id IOS18RenderFlatStackResource(id res, CGSize size, double scale) {
 // ----------------------------------------------------------------------------
 // Client-side ISConcreteIcon local generation cache (when agent is uninjected)
 // ----------------------------------------------------------------------------
-static NSCache<NSString *, id> *IOS18LocalImageCache(void) {
-    static NSCache<NSString *, id> *sCache = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        sCache = [[NSCache alloc] init];
-        sCache.countLimit = 256;
-    });
-    return sCache;
-}
-
 static _Thread_local int tIOS18InLocalGen = 0;
 
-static BOOL IOS18ShouldLocallyGenerateIcon(id icon) {
-    if (!icon) return NO;
+// Decide before copying a descriptor or scheduling a block. In particular,
+// an async request made recursively must see the caller's thread-local guard.
+static BOOL IOS18ShouldLocallyGenerateIcon(id icon, id descriptor) {
+    if (!descriptor || !icon || tIOS18InLocalGen || !IOS18ISFeatOn(IOS18FeatIconPipelineMask) ||
+        IOS18IsIconServicesAgentActive()) return NO;
     static Class sSymCls = Nil, sPhCls = Nil, sTrCls = Nil, sUnkCls = Nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -983,59 +719,11 @@ static BOOL IOS18ShouldLocallyGenerateIcon(id icon) {
     return YES;
 }
 
-static NSString *IOS18CacheKeyForIconAndDescriptor(id icon, id descriptor) {
-    id<IOS18ISGenRequestProto> ic = (id<IOS18ISGenRequestProto>)icon;
-    NSString *iconKey = nil;
-    if ([ic respondsToSelector:@selector(digest)]) {
-        id d = [ic digest];
-        if ([d isKindOfClass:[NSUUID class]]) {
-            iconKey = [(NSUUID *)d UUIDString];
-        } else if (d) {
-            iconKey = [d description];
-        }
-    }
-    if (!iconKey.length) {
-        iconKey = [NSString stringWithFormat:@"%p:%@", icon, NSStringFromClass([icon class])];
-    }
-
-    id<IOS18ISDescriptorProto> desc = (id<IOS18ISDescriptorProto>)descriptor;
-    CGSize sz = [desc respondsToSelector:@selector(size)] ? [desc size] : CGSizeZero;
-    double sc = [desc respondsToSelector:@selector(scale)] ? [desc scale] : 3.0;
-    NSInteger app = [desc respondsToSelector:@selector(appearance)] ? [desc appearance] : 0;
-    NSInteger appV = [desc respondsToSelector:@selector(appearanceVariant)] ? [desc appearanceVariant] : 0;
-    NSUInteger shp = [desc respondsToSelector:@selector(shape)] ? [desc shape] : 0;
-    BOOL brd = [desc respondsToSelector:@selector(drawBorder)] ? [desc drawBorder] : NO;
-    BOOL msk = [desc respondsToSelector:@selector(shouldApplyMask)] ? [desc shouldApplyMask] : YES;
-    BOOL tmpl = [desc respondsToSelector:@selector(templateVariant)] ? [desc templateVariant] : NO;
-    NSUInteger spec = [desc respondsToSelector:@selector(specialIconOptions)] ? [desc specialIconOptions] : 0;
-    NSUInteger bg = [desc respondsToSelector:@selector(background)] ? [desc background] : 0;
-    NSUInteger bdg = [desc respondsToSelector:@selector(badgeOptions)] ? [desc badgeOptions] : 0;
-    NSUInteger tintH = 0;
-    if ([desc respondsToSelector:@selector(tintColor)]) {
-        id tc = [desc tintColor];
-        if (tc) tintH = [tc hash];
-    }
-    return [NSString stringWithFormat:@"%@|%.1fx%.1f@%.1f|a%ld:%ld|s%lu|b%d|m%d|t%d|o%lu|g%lu|d%lu|c%lu",
-            iconKey, sz.width, sz.height, sc, (long)app, (long)appV,
-            (unsigned long)shp, (int)brd, (int)msk, (int)tmpl,
-            (unsigned long)spec, (unsigned long)bg, (unsigned long)bdg, (unsigned long)tintH];
-}
-
 static id IOS18GenerateLocalImageForIcon(id icon, id descriptor) {
-    if (!kISClassicEnabled || kIsIconServicesAgent) return nil;
-    if (!icon || !descriptor || tIOS18InLocalGen > 0) return nil;
-    if (!IOS18ShouldLocallyGenerateIcon(icon)) return nil;
-
-    id<IOS18ISDescriptorProto> desc = (id<IOS18ISDescriptorProto>)descriptor;
-    if ([desc respondsToSelector:@selector(size)]) {
-        CGSize sz = [desc size];
-        if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width <= 0.0 || sz.height <= 0.0) {
-            return nil;
-        }
-    }
-
-    NSString *key = IOS18CacheKeyForIconAndDescriptor(icon, descriptor);
-    id cached = [IOS18LocalImageCache() objectForKey:key];
+    IOS18IconRenderKey *key = [IOS18IconRenderKey keyForIcon:icon descriptor:descriptor];
+    if (!key) return nil;
+    NSCache *cache = IOS18ImageCache(&sLocalImages, 256);
+    id cached = [cache objectForKey:key];
     if (cached) return cached;
 
     static Class sReqCls = Nil;
@@ -1060,32 +748,36 @@ static id IOS18GenerateLocalImageForIcon(id icon, id descriptor) {
     tIOS18InLocalGen--;
 
     if (!img) {
-        if (kISDebugLog) {
+        if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
             IOS18ISLog([NSString stringWithFormat:@"localGen NIL icon=%@ desc=%@", icon, descriptor]);
         }
         return nil;
     }
     id<IOS18IFImageInit> ifImg = (id<IOS18IFImageInit>)img;
     if ([ifImg respondsToSelector:@selector(placeholder)] && [ifImg placeholder]) {
-        if (kISDebugLog) {
+        if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
             IOS18ISLog([NSString stringWithFormat:@"localGen PLACEHOLDER icon=%@ desc=%@", icon, descriptor]);
         }
         return nil;
     }
-    if ([ifImg respondsToSelector:@selector(CGImage)] && [ifImg CGImage] == NULL) {
-        if (kISDebugLog) {
+    BOOL hasCGImage = [ifImg respondsToSelector:@selector(CGImage)];
+    CGImageRef cg = hasCGImage ? [ifImg CGImage] : NULL;
+    if (hasCGImage && !cg) {
+        if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
             IOS18ISLog([NSString stringWithFormat:@"localGen NULL_CG icon=%@ desc=%@", icon, descriptor]);
         }
         return nil;
     }
 
-    if (kISDebugLog) {
-        CGImageRef cg = [ifImg respondsToSelector:@selector(CGImage)] ? [ifImg CGImage] : NULL;
+    if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
         IOS18ISLog([NSString stringWithFormat:@"localGen OK icon=%@ size=%zux%zu",
                     icon, cg ? CGImageGetWidth(cg) : 0, cg ? CGImageGetHeight(cg) : 0]);
     }
 
-    [IOS18LocalImageCache() setObject:img forKey:key];
+    NSUInteger cost = IOS18ImageCost(cg);
+    if (cost && cost < kIOS18ImageCacheBudget) {
+        [cache setObject:img forKey:key cost:cost];
+    }
     return img;
 }
 
@@ -1118,7 +810,7 @@ static BOOL IOS18HookClass(Class cls, SEL sel, IMP replacement, IMP *outOrig) {
 
 // Helper for init-family method swizzling with 100% ARC-correct init ownership
 static void IOS18ConfigureClassicResourceProvider(id rp, id resource) {
-    if (!kISClassicEnabled || !rp || ![resource isKindOfClass:[IOS18ClassicAppIconResource class]]) return;
+    if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask) || !rp || ![resource isKindOfClass:[IOS18ClassicAppIconResource class]]) return;
     id<IOS18ISProviderProto> p = (id<IOS18ISProviderProto>)rp;
     if ([p respondsToSelector:@selector(setAllowNonDefaultAppearances:)]) [p setAllowNonDefaultAppearances:YES];
     if ([p respondsToSelector:@selector(setAllowAlterationsToResourceArt:)]) [p setAllowAlterationsToResourceArt:NO];
@@ -1241,7 +933,7 @@ static BOOL hook_ISPlatformInfo_supportsStacks(id self, SEL _cmd, unsigned long 
 static IOS18IdIdFn orig_ISCustomIconManager_override = NULL;
 static id hook_ISCustomIconManager_override(id self, SEL _cmd, id bundleIdentifier) {
     if (IOS18ISFeatOn(IOS18FeatClassicSystemIcons) && [bundleIdentifier isKindOfClass:[NSString class]] && ((NSString *)bundleIdentifier).length > 0) {
-        IOS18ClassicAppIconResource *res = IOS18CreateClassicResourceForBundleID((NSString *)bundleIdentifier);
+        IOS18ClassicAppIconResource *res = IOS18CreateClassicResourceForBundleID(IOS18CurrentClassicIcons(), (NSString *)bundleIdentifier);
         if (res) return res;
     }
     return orig_ISCustomIconManager_override(self, _cmd, bundleIdentifier);
@@ -1250,7 +942,8 @@ static id hook_ISCustomIconManager_override(id self, SEL _cmd, id bundleIdentifi
 // ISApplicationIdentityIcon (Screen Time, Notifications, Shortcuts, Settings)
 static IOS18IdBoolFn orig_ISAppIdentity_makeRP = NULL;
 static id hook_ISAppIdentity_makeRP(id self, SEL _cmd, BOOL allowFallback) {
-    if (IOS18ISFeatOn(IOS18FeatClassicSystemIcons)) {
+    IOS18ClassicIconIndex *index = IOS18ISFeatOn(IOS18FeatClassicSystemIcons) ? IOS18CurrentClassicIcons() : nil;
+    if (index) {
         @try {
             id<IOS18ISAppIdentityProto> me = (id<IOS18ISAppIdentityProto>)self;
             NSString *idStr = [me respondsToSelector:@selector(identityString)] ? [me identityString] : nil;
@@ -1262,7 +955,7 @@ static id hook_ISAppIdentity_makeRP(id self, SEL _cmd, BOOL allowFallback) {
                     ? [appId findApplicationRecordWithError:&err] : nil;
                 NSString *bid = (rec && [rec respondsToSelector:@selector(bundleIdentifier)]) ? [rec bundleIdentifier] : nil;
                 if (bid.length) {
-                    IOS18ClassicAppIconResource *classic = IOS18CreateClassicResourceForBundleID(bid);
+                    IOS18ClassicAppIconResource *classic = IOS18CreateClassicResourceForBundleID(index, bid);
                     if (classic) {
                         Class rpCls = NSClassFromString(@"ISResourceProvider");
                         if (rpCls) {
@@ -1282,11 +975,14 @@ static const void *kIOS18ClassicResAssocKey = &kIOS18ClassicResAssocKey;
 
 static IOS18IdFn orig_ISRecordRP_iconResource = NULL;
 static id hook_ISRecordRP_iconResource(id self, SEL _cmd) {
-    if (IOS18ISFeatOn(IOS18FeatClassicSystemIcons)) {
+    IOS18ClassicIconIndex *index = IOS18ISFeatOn(IOS18FeatClassicSystemIcons) ? IOS18CurrentClassicIcons() : nil;
+    if (index) {
+        // A miss is valid only for this snapshot. Do not pin it across an
+        // asset refresh or when the directory was temporarily unavailable.
         id cached = objc_getAssociatedObject(self, kIOS18ClassicResAssocKey);
-        if (cached) {
-            return (cached == [NSNull null]) ? orig_ISRecordRP_iconResource(self, _cmd) : cached;
-        }
+        if (cached == index.token) return orig_ISRecordRP_iconResource(self, _cmd);
+        if ([cached isKindOfClass:[IOS18ClassicAppIconResource class]] &&
+            ((IOS18ClassicAppIconResource *)cached).indexToken == index.token) return cached;
         IOS18ClassicAppIconResource *classic = nil;
         @try {
             id<IOS18ISProviderProto> p = (id<IOS18ISProviderProto>)self;
@@ -1295,11 +991,11 @@ static id hook_ISRecordRP_iconResource(id self, SEL _cmd) {
                 id<IOS18ISAppIdentityProto> rec = [p record];
                 NSString *bid = (rec && [rec respondsToSelector:@selector(bundleIdentifier)]) ? [rec bundleIdentifier] : nil;
                 if (bid.length) {
-                    classic = IOS18CreateClassicResourceForBundleID(bid);
+                    classic = IOS18CreateClassicResourceForBundleID(index, bid);
                 }
             }
         } @catch (__unused NSException *e) {}
-        objc_setAssociatedObject(self, kIOS18ClassicResAssocKey, classic ?: (id)[NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kIOS18ClassicResAssocKey, classic ?: (id)index.token, OBJC_ASSOCIATION_RETAIN);
         if (classic) {
             IOS18ConfigureClassicResourceProvider(self, classic);
             return classic;
@@ -1309,9 +1005,11 @@ static id hook_ISRecordRP_iconResource(id self, SEL _cmd) {
 }
 
 static void IOS18ForwardDescriptorToClassicResource(id provider, id descriptor) {
-    if (!kISClassicEnabled || !provider || !descriptor) return;
+    if (!IOS18ISFeatOn(IOS18FeatClassicSystemIcons) || !provider || !descriptor) return;
     id res = objc_getAssociatedObject(provider, kIOS18ClassicResAssocKey);
-    if (![res isKindOfClass:[IOS18ClassicAppIconResource class]]) {
+    if (![res isKindOfClass:[IOS18ClassicAppIconResource class]] ||
+        ((IOS18ClassicAppIconResource *)res).indexToken != IOS18CurrentClassicIcons().token) {
+        res = nil;
         id<IOS18ISProviderProto> p = (id<IOS18ISProviderProto>)provider;
         if ([p respondsToSelector:@selector(iconResource)]) {
             res = [p iconResource];
@@ -1556,7 +1254,7 @@ static BOOL hook_ISTintSeg_light(id self, SEL _cmd) { return IOS18ISFeatOn(IOS18
 // Client-side ISConcreteIcon hooks (ONLY active when iconservicesagent is NOT hooked)
 static IOS18IdIdFn orig_ISConcrete_imageFromStore = NULL;
 static id hook_ISConcrete_imageFromStore(id self, SEL _cmd, id descriptor) {
-    if (kISClassicEnabled && !kIsIconServicesAgent && !IOS18IsIconServicesAgentActive()) {
+    if (IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id localImg = IOS18GenerateLocalImageForIcon(self, descriptor);
         if (localImg) return localImg;
     }
@@ -1565,7 +1263,7 @@ static id hook_ISConcrete_imageFromStore(id self, SEL _cmd, id descriptor) {
 
 static IOS18IdIdFn orig_ISConcrete_generate = NULL;
 static id hook_ISConcrete_generate(id self, SEL _cmd, id descriptor) {
-    if (kISClassicEnabled && !kIsIconServicesAgent && !IOS18IsIconServicesAgentActive()) {
+    if (IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id localImg = IOS18GenerateLocalImageForIcon(self, descriptor);
         if (localImg) return localImg;
     }
@@ -1574,15 +1272,14 @@ static id hook_ISConcrete_generate(id self, SEL _cmd, id descriptor) {
 
 static IOS18VoidIdBlockFn orig_ISConcrete_generateComp = NULL;
 static void hook_ISConcrete_generateComp(id self, SEL _cmd, id descriptor, void (^completion)(id image)) {
-    if (kISClassicEnabled && !kIsIconServicesAgent && !IOS18IsIconServicesAgentActive() && completion) {
+    if (completion && IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id descCopy = [descriptor copy];
-        void (^compCopy)(id) = [completion copy];
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            id localImg = IOS18GenerateLocalImageForIcon(self, descCopy);
-            if (localImg) {
-                compCopy(localImg);
-            } else {
-                orig_ISConcrete_generateComp(self, _cmd, descCopy, compCopy);
+            @autoreleasepool {
+                id localImg = IOS18ISFeatOn(IOS18FeatIconPipelineMask)
+                    ? IOS18GenerateLocalImageForIcon(self, descCopy) : nil;
+                if (localImg) completion(localImg);
+                else orig_ISConcrete_generateComp(self, _cmd, descCopy, completion);
             }
         });
         return;
@@ -1821,21 +1518,23 @@ static void IOS18InstallIconRenderingHooks(void) {
 }
 
 static void IOS18InstallAllAvailableHooks(void) {
-    IOS18InstallIconServicesHooks();
-    IOS18InstallIconFoundationHooks();
-    IOS18InstallCoreUIHooks();
-    IOS18InstallIconRenderingHooks();
+    if (!atomic_load(&sInstalledIS)) IOS18InstallIconServicesHooks();
+    if (!atomic_load(&sInstalledIF)) IOS18InstallIconFoundationHooks();
+    if (!atomic_load(&sInstalledCUI)) IOS18InstallCoreUIHooks();
+    if (!atomic_load(&sInstalledICR)) IOS18InstallIconRenderingHooks();
+}
+
+static inline bool IOS18AllIconHooksInstalled(void) {
+    return atomic_load(&sInstalledIS) && atomic_load(&sInstalledIF) &&
+           atomic_load(&sInstalledCUI) && atomic_load(&sInstalledICR);
 }
 
 static atomic_bool sCtorReady = false;
 
 static void IOS18DyldImageAdded(const struct mach_header *mh, intptr_t vmaddr_slide) {
     (void)vmaddr_slide;
-    if (!atomic_load(&sCtorReady) || !kISClassicEnabled) return;
-    if (atomic_load(&sInstalledIS) && atomic_load(&sInstalledIF) &&
-        atomic_load(&sInstalledCUI) && atomic_load(&sInstalledICR)) {
-        return;
-    }
+    if (!atomic_load(&sCtorReady) || !IOS18ISFeatOn(IOS18FeatIconPipelineMask)) return;
+    if (IOS18AllIconHooksInstalled()) return;
     Dl_info info;
     if (!dladdr(mh, &info) || !info.dli_fname) return;
     const char *p = info.dli_fname;
@@ -1847,12 +1546,25 @@ static void IOS18DyldImageAdded(const struct mach_header *mh, intptr_t vmaddr_sl
     }
 }
 
-static void IOS18ISReloadPrefs(void) {
-    BOOL master = YES;
-    uint32_t mask = IOS18LoadFeatureMask(&master);
-    kISFeatureMask = mask;
-    kISClassicEnabled = master && ((mask & IOS18FeatIconPipelineMask) != 0);
-    kISDebugLog = (mask & IOS18FeatDebugLog) != 0;
+static BOOL IOS18ISReloadPrefs(void) {
+    uint32_t mask = IOS18LoadFeatureMask(YES);
+    uint32_t previous = atomic_exchange_explicit(&sISFeatureMask, mask, memory_order_relaxed);
+    return IOS18IconRenderingChanged(previous, mask);
+}
+
+static void IOS18UpdateIconCaches(BOOL force) {
+    // Serialize the two Darwin callbacks, not render requests. Do not flush
+    // for debug changes or an Apply that leaves effective icon bits unchanged.
+    @synchronized([IOS18CGImageBox class]) {
+        BOOL changed = IOS18ISReloadPrefs();
+        if (!force && !changed) return;
+        if (force || kIsIconServicesAgent) IOS18InvalidateClassicIconsIndex();
+        if (kIsIconServicesAgent) {
+            IOS18PurgeIconsCacheDirectory(IOS18CacheStampForCurrentState(), YES);
+        } else {
+            IOS18ResetImageCaches(force || !IOS18ISFeatOn(IOS18FeatClassicSystemIcons));
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -1870,54 +1582,49 @@ static void IOS18ClassicIconsInit(void) {
 
             int agentTok = -1;
             if (notify_register_check(kIOS18AgentActiveNotify, &agentTok) == NOTIFY_STATUS_OK) {
-                notify_set_state(agentTok, kISClassicEnabled ? (uint64_t)getpid() : 0ULL);
+                notify_set_state(agentTok, IOS18ISFeatOn(IOS18FeatIconPipelineMask) ? (uint64_t)getpid() : 0ULL);
                 notify_post(kIOS18AgentActiveNotify);
             }
-
-            static int sPurgeToken = 0;
-            notify_register_dispatch(kIOS18PurgeNotify,
-                                     &sPurgeToken,
-                                     dispatch_get_main_queue(),
-                                     ^(int token) {
-                (void)token;
-                IOS18InvalidateClassicIconsIndex();
-                IOS18ISReloadPrefs();
-                IOS18PurgeIconsCacheDirectory(IOS18CacheStampForCurrentState(), YES);
-            });
-        } else {
-            static int sClientPurgeToken = 0;
-            notify_register_dispatch(kIOS18PurgeNotify,
-                                     &sClientPurgeToken,
-                                     dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-                                     ^(int token) {
-                (void)token;
-                IOS18InvalidateClassicIconsIndex();
-                IOS18ISReloadPrefs();
-                [IOS18DecodedPNGCache() removeAllObjects];
-                [IOS18LocalImageCache() removeAllObjects];
-            });
-            static int sClientPrefsToken = 0;
-            notify_register_dispatch(kIOS18PrefsChangedNotify,
-                                     &sClientPrefsToken,
-                                     dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
-                                     ^(int token) {
-                (void)token;
-                IOS18ISReloadPrefs();
-            });
+        } else if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
+            // Disabled clients install no hooks or caches until relaunch.
+            return;
         }
 
-        if (!kISClassicEnabled) {
-            if (kIsIconServicesAgent && kISDebugLog) {
+        // Settings changes update client rendering immediately. Only Apply
+        // asks the agent to reconcile its shared on-disk cache. Explicit
+        // refreshes and icon asset changes still force a rebuild everywhere.
+        dispatch_queue_t updates = kIsIconServicesAgent ? dispatch_get_main_queue()
+            : dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+        static int sPurgeToken, sUpdateToken;
+        notify_register_dispatch(kIOS18PurgeNotify, &sPurgeToken, updates, ^(int token) {
+            (void)token;
+            IOS18UpdateIconCaches(YES);
+        });
+        notify_register_dispatch(kIsIconServicesAgent ? kIOS18ApplyIconsNotify : kIOS18IconPrefsChangedNotify,
+                                 &sUpdateToken, updates, ^(int token) {
+            (void)token;
+            IOS18UpdateIconCaches(NO);
+        });
+
+        if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
+            if (kIsIconServicesAgent && IOS18ISFeatOn(IOS18FeatDebugLog)) {
                 IOS18ISLog(@"v0.1 icon pipeline disabled via prefs/flag in iconservicesagent");
             }
             return;
         }
 
         IOS18InstallAllAvailableHooks();
-        atomic_store(&sCtorReady, true);
-        _dyld_register_func_for_add_image(IOS18DyldImageAdded);
+        if (!IOS18AllIconHooksInstalled()) {
+            // Registration synchronously replays every loaded image. Ignore
+            // that replay instead of calling dladdr for each binary. Recheck
+            // missing classes once after enabling future image notifications
+            // to cover loads racing with registration.
+            _dyld_register_func_for_add_image(IOS18DyldImageAdded);
+            atomic_store(&sCtorReady, true);
+            IOS18InstallAllAvailableHooks();
+        }
 
-        if (kISDebugLog &&
+        if (IOS18ISFeatOn(IOS18FeatDebugLog) &&
             (kIsIconServicesAgent ||
              [kISProcessName isEqualToString:@"SpringBoard"] ||
              [kISProcessName isEqualToString:@"Preferences"] ||
@@ -1927,11 +1634,11 @@ static void IOS18ClassicIconsInit(void) {
                 @"v0.1 active (agent=%d, agentActive=%d, mask=0x%06x, IS=%d, IF=%d, CUI=%d, icons=%@)",
                 (int)kIsIconServicesAgent,
                 (int)IOS18IsIconServicesAgentActive(),
-                kISFeatureMask,
+                IOS18ISFeatureMask(),
                 (int)atomic_load(&sInstalledIS),
                 (int)atomic_load(&sInstalledIF),
                 (int)atomic_load(&sInstalledCUI),
-                IOS18ClassicIconsDir() ?: @"none"]);
+                IOS18CurrentClassicIcons().directory ?: @"none"]);
         }
     }
 }

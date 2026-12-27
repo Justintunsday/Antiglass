@@ -151,7 +151,7 @@ static char kIOS18CalcBackdropViewKey;
 static char kIOS18CalcLayerMapKey;
 static char kIOS18CalcBaseColorKey;
 static char kIOS18CalcRelayoutPendingKey;
-static char kIOS18CalcRelayoutGenKey;
+static char kIOS18CalcRetryPendingKey;
 static char kIOS18CalcLayoutSigKey;
 
 static Class sCalcGlassCls = Nil;
@@ -191,11 +191,11 @@ static inline BOOL IOS18IsSwiftUIInheritedView(UIView *v) {
     return NO;
 }
 
-static BOOL IOS18ViewHasCalcGlassChild(UIView *wrapper) {
+static UIView *IOS18CalcGlassChild(UIView *wrapper) {
     for (UIView *sub in wrapper.subviews) {
-        if (IOS18IsCalcGlassInteractionView(sub)) return YES;
+        if (IOS18IsCalcGlassInteractionView(sub)) return sub;
     }
-    return NO;
+    return nil;
 }
 
 static void IOS18InsertUniqueCoord(NSMutableArray<NSNumber *> *arr, CGFloat val) {
@@ -250,12 +250,14 @@ static UIColor *IOS18CalcHighlightColor(UIColor *base) {
     return base;
 }
 
-static void IOS18CalcRebuildBackdropForContainer(UIView *container) {
-    if (!container || !container.window) return;
+// Return YES only for a changed or incomplete layout that may need a follow-up.
+static BOOL IOS18CalcRebuildBackdropForContainer(UIView *container) {
+    if (!container.window) return NO;
     UIView *host = container.superview;
-    if (!host) return;
+    if (!host) return NO;
 
-    // Lightweight FNV-1a geometry fingerprint: skip all allocations & CALayer commits when unchanged
+    // Include view identities: SwiftUI can replace keys at identical positions.
+    // Skip row clustering, sorting and CALayer commits on an unchanged layout.
     uint64_t sig = 1469598103934665603ULL;
     CGRect hb = host.bounds;
     CGRect cf = container.frame;
@@ -270,14 +272,17 @@ static void IOS18CalcRebuildBackdropForContainer(UIView *container) {
     for (int i = 0; i < 6; i++) { sig ^= hdr[i]; sig *= 1099511628211ULL; }
 
     NSMutableArray<UIView *> *wrappers = [NSMutableArray arrayWithCapacity:52];
-    NSMutableArray<NSNumber *> *ys = [NSMutableArray arrayWithCapacity:12];
     for (UIView *sib in container.subviews) {
         if (sib.hidden || sib.alpha < 0.05) continue;
         CGRect f = sib.frame;
         if (f.size.width < 20.0 || f.size.height < 20.0) continue;
-        if (!IOS18ViewHasCalcGlassChild(sib)) continue;
+        UIView *glass = IOS18CalcGlassChild(sib);
+        if (!glass) continue;
         [wrappers addObject:sib];
-        IOS18InsertUniqueCoord(ys, CGRectGetMidY(f));
+        sig ^= (uintptr_t)(__bridge void *)sib;
+        sig *= 1099511628211ULL;
+        sig ^= (uintptr_t)(__bridge void *)glass;
+        sig *= 1099511628211ULL;
         uint64_t k = ((uint64_t)llround(f.origin.x * 2.0) << 48) ^
                      ((uint64_t)llround(f.origin.y * 2.0) << 32) ^
                      ((uint64_t)llround(f.size.width * 2.0) << 16) ^
@@ -287,19 +292,19 @@ static void IOS18CalcRebuildBackdropForContainer(UIView *container) {
     }
 
     UIView *backdrop = objc_getAssociatedObject(host, &kIOS18CalcBackdropViewKey);
-    if (wrappers.count < 4 || ys.count < 2) {
-        if (backdrop && !backdrop.hidden) backdrop.hidden = YES;
-        objc_setAssociatedObject(container, &kIOS18CalcLayoutSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
+    NSNumber *prevSig = backdrop ? objc_getAssociatedObject(backdrop, &kIOS18CalcLayoutSigKey) : nil;
+    if (prevSig && prevSig.unsignedLongLongValue == sig &&
+        backdrop.superview == host && !backdrop.hidden && host.subviews.lastObject == backdrop) {
+        return NO;
     }
 
-    NSNumber *prevSig = objc_getAssociatedObject(container, &kIOS18CalcLayoutSigKey);
-    if (backdrop && backdrop.superview == host && !backdrop.hidden &&
-        host.subviews.lastObject == backdrop &&
-        prevSig && prevSig.unsignedLongLongValue == sig) {
-        return;
+    NSMutableArray<NSNumber *> *ys = [NSMutableArray arrayWithCapacity:12];
+    for (UIView *w in wrappers) IOS18InsertUniqueCoord(ys, CGRectGetMidY(w.frame));
+    if (wrappers.count < 4 || ys.count < 2) {
+        if (backdrop && !backdrop.hidden) backdrop.hidden = YES;
+        if (prevSig) objc_setAssociatedObject(backdrop, &kIOS18CalcLayoutSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return YES;
     }
-    objc_setAssociatedObject(container, &kIOS18CalcLayoutSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     [ys sortUsingSelector:@selector(compare:)];
 
@@ -397,33 +402,38 @@ static void IOS18CalcRebuildBackdropForContainer(UIView *container) {
             if (![activeLayers containsObject:sub]) [sub removeFromSuperlayer];
         }
     }
+    objc_setAssociatedObject(backdrop, &kIOS18CalcLayoutSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+
+// Only one outstanding retry per container, even during a burst of layouts.
+// Stop on the first stable pass. Incomplete layouts retain the original
+// 60/250/650 ms settling opportunities without scheduling all three up front.
+static void IOS18CalcCheckLayout(UIView *container, unsigned attempt) {
+    if (!IOS18FeatOn(IOS18FeatAppCalculator) || !IOS18CalcRebuildBackdropForContainer(container)) return;
+    static const int delaysMS[] = {60, 190, 400};
+    if (attempt >= sizeof(delaysMS) / sizeof(delaysMS[0]) ||
+        objc_getAssociatedObject(container, &kIOS18CalcRetryPendingKey)) return;
+    objc_setAssociatedObject(container, &kIOS18CalcRetryPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakContainer = container;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delaysMS[attempt] * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        UIView *view = weakContainer;
+        if (!view) return;
+        objc_setAssociatedObject(view, &kIOS18CalcRetryPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        IOS18CalcCheckLayout(view, attempt + 1);
+    });
 }
 
 static void IOS18CalcScheduleRelayout(UIView *glassView) {
     UIView *container = glassView.superview.superview;
-    if (!container) return;
-    if ([objc_getAssociatedObject(container, &kIOS18CalcRelayoutPendingKey) boolValue]) return;
+    if (!container || objc_getAssociatedObject(container, &kIOS18CalcRelayoutPendingKey)) return;
     objc_setAssociatedObject(container, &kIOS18CalcRelayoutPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    NSUInteger gen = [objc_getAssociatedObject(container, &kIOS18CalcRelayoutGenKey) unsignedIntegerValue] + 1;
-    objc_setAssociatedObject(container, &kIOS18CalcRelayoutGenKey, @(gen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
     __weak UIView *weakContainer = container;
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *c = weakContainer;
-        if (!c) return;
-        objc_setAssociatedObject(c, &kIOS18CalcRelayoutPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        IOS18CalcRebuildBackdropForContainer(c);
-        // Coalesced deferred checks (stale generations exit immediately; unchanged layouts exit via fingerprint)
-        const double delays[] = {0.06, 0.25, 0.65};
-        for (size_t i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIView *c2 = weakContainer;
-                if (!c2) return;
-                if ([objc_getAssociatedObject(c2, &kIOS18CalcRelayoutGenKey) unsignedIntegerValue] != gen) return;
-                IOS18CalcRebuildBackdropForContainer(c2);
-            });
-        }
+        UIView *view = weakContainer;
+        if (!view) return;
+        objc_setAssociatedObject(view, &kIOS18CalcRelayoutPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        IOS18CalcCheckLayout(view, 0);
     });
 }
 
@@ -453,7 +463,7 @@ static void IOS18CalcSetPressed(UIView *glassView, BOOL pressed) {
         UIView *v = (UIView *)self;
         if (IOS18IsCalcGlassInteractionView(v)) {
             IOS18CalcScheduleRelayout(v);
-        } else if (v.subviews.count >= 12 && IOS18IsSwiftUIInheritedView(v)) {
+        } else if (IOS18IsSwiftUIInheritedView(v) && v.subviews.count >= 12) {
             IOS18CalcRebuildBackdropForContainer(v);
         }
     }
@@ -550,6 +560,7 @@ static void IOS18SafariTintToolbarView(UIView *v, UIColor *blue, int depth) {
             v.tintColor = blue;
         }
     }
+    if (depth == 5) return;
     for (UIView *sub in v.subviews) {
         IOS18SafariTintToolbarView(sub, blue, depth + 1);
     }
@@ -567,6 +578,7 @@ static UIView *IOS18SafariFindVisibleCapsuleInView(UIView *root, UIView *coordVi
             }
         }
     }
+    if (depth == 6) return nil;
     for (UIView *sub in root.subviews) {
         UIView *hit = IOS18SafariFindVisibleCapsuleInView(sub, coordView, depth + 1);
         if (hit) return hit;
@@ -574,7 +586,7 @@ static UIView *IOS18SafariFindVisibleCapsuleInView(UIView *root, UIView *coordVi
     return nil;
 }
 
-static void IOS18SafariHideScrollPocketViews(UIView *root, int depth) {
+static void IOS18SafariHideScrollPocketViews(UIView *root, int depth, UIView *skip) {
     if (!root || depth > 3 || root.hidden) return;
     const char *cname = class_getName(object_getClass(root));
     if (cname && (strstr(cname, "ScrollPocket") != NULL || strstr(cname, "PocketBackdrop") != NULL)) {
@@ -582,8 +594,9 @@ static void IOS18SafariHideScrollPocketViews(UIView *root, int depth) {
         root.alpha = 0.0;
         return;
     }
+    if (depth == 3) return;
     for (UIView *sub in root.subviews) {
-        IOS18SafariHideScrollPocketViews(sub, depth + 1);
+        if (sub != skip) IOS18SafariHideScrollPocketViews(sub, depth + 1, nil);
     }
 }
 
@@ -598,7 +611,7 @@ static void IOS18SafariStyleStatusBarBackdrop(UIView *view) {
     }
     if (!view.clipsToBounds) view.clipsToBounds = YES;
     if (view.layer.mask != nil) view.layer.mask = nil;
-    IOS18SafariHideScrollPocketViews(view, 0);
+    IOS18SafariHideScrollPocketViews(view, 0, nil);
 
     UIVisualEffectView *blur = objc_getAssociatedObject(view, &kIOS18SafariTopStatusBlurKey);
     if (!blur) {
@@ -679,9 +692,9 @@ static void IOS18SafariStyleBottomBarInCollection(UIView *collectionView, UIView
     if (winH < 400.0) return;
 
     IOS18SafariInitClasses();
-    IOS18SafariHideScrollPocketViews(collectionView, 0);
+    IOS18SafariHideScrollPocketViews(collectionView, 0, nil);
     if (collectionView.superview) {
-        IOS18SafariHideScrollPocketViews(collectionView.superview, 0);
+        IOS18SafariHideScrollPocketViews(collectionView.superview, 0, collectionView);
     }
 
     UIView *capsule = knownCapsule ?: IOS18SafariFindVisibleCapsuleInView(collectionView, collectionView, 0);

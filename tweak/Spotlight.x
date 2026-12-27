@@ -63,7 +63,13 @@ static char AGHeaderStyleKey, AGClipKey;
     if (!header.clipsToBounds) header.clipsToBounds = YES;
     if (!UIAccessibilityIsReduceTransparencyEnabled()) {
         BOOL dark = header.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-        UIColor *tint = [UIColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.10 : 0.04];
+        static UIColor *lightTint, *darkTint;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            lightTint = [UIColor colorWithWhite:0.0 alpha:0.04];
+            darkTint = [UIColor colorWithWhite:1.0 alpha:0.10];
+        });
+        UIColor *tint = dark ? darkTint : lightTint;
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
     // 23G90 still composites a specular stroke. Clip only the perimeter,

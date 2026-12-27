@@ -8,13 +8,18 @@
 #import <sys/stat.h>
 #import <unistd.h>
 #import <stdint.h>
+#import <notify.h>
 
 #define kIOS18PrefsDomain        @"com.ios18spec.classicui"
 #define kIOS18PrefsCanonicalPath @"/var/mobile/Library/Preferences/com.ios18spec.classicui.plist"
 #define kIOS18PrefsMirrorPath    @"/private/var/tmp/ios18spec-prefs.plist"
 
-#define kIOS18PrefsChangedNotify "com.ios18spec.classicui.prefsChanged"
-#define kIOS18RespringNotify     "com.ios18spec.classicui.respring"
+#define kIOS18PrefsChangedNotify     "com.ios18spec.classicui.prefsChanged"
+#define kIOS18IconPrefsChangedNotify "com.ios18spec.classicui.iconPrefsChanged"
+#define kIOS18ApplyIconsNotify       "com.ios18spec.classicui.applyIconPrefs"
+#define kIOS18PurgeNotify            "com.ios18spec.classicui.purgeIcons"
+#define kIOS18RefreshSBNotify        "com.ios18spec.classicui.refreshSpringBoard"
+#define kIOS18RespringNotify         "com.ios18spec.classicui.respring"
 
 typedef NS_OPTIONS(uint32_t, IOS18FeatureMask) {
     IOS18FeatNone               = 0,
@@ -83,39 +88,81 @@ static inline BOOL IOS18PrefsBool(NSDictionary *dict, NSString *key, BOOL defaul
     return defaultVal;
 }
 
-// Mirror persistent preferences into world-readable /private/var/tmp/ios18spec-prefs.plist
-// so Seatbelt-sandboxed iconservicesagent (UID 276) and sandboxed apps read the exact same settings.
-static inline void IOS18SyncPrefsMirror(NSDictionary *explicitDict) {
-    @autoreleasepool {
-        NSDictionary *dict = explicitDict;
-        if (!dict) {
-            struct stat stC, stM;
-            if (stat(kIOS18PrefsCanonicalPath.fileSystemRepresentation, &stC) != 0) return;
-            if (stat(kIOS18PrefsMirrorPath.fileSystemRepresentation, &stM) == 0 &&
-                stM.st_size == stC.st_size && stM.st_mtime >= stC.st_mtime) {
-                return;
-            }
-            dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath];
-        }
-        if (!dict) return;
-        NSData *data = [NSPropertyListSerialization dataWithPropertyList:dict
-                                                                  format:NSPropertyListBinaryFormat_v1_0
-                                                                 options:0
-                                                                   error:nil];
-        if (data.length && [data writeToFile:kIOS18PrefsMirrorPath atomically:YES]) {
-            chmod(kIOS18PrefsMirrorPath.fileSystemRepresentation, 0644);
-        }
+// Keep both settings panels on the same binary encoding. Writing the same
+// bytes to both files also lets SpringBoard skip an unchanged mirror by stat.
+static inline NSData *IOS18SerializePrefs(NSDictionary *dict) {
+    if (!dict) return nil;
+    return [NSPropertyListSerialization dataWithPropertyList:dict
+                                                     format:NSPropertyListBinaryFormat_v1_0
+                                                    options:0 error:nil];
+}
+
+static inline BOOL IOS18WritePrefsMirror(NSData *data, NSString *path) {
+    if (!data.length || ![data writeToFile:path atomically:YES]) return NO;
+    return chmod(path.fileSystemRepresentation, 0644) == 0;
+}
+
+// SpringBoard can repair a missing mirror, including legacy XML preferences.
+static inline void IOS18SyncPrefsMirrorAtPaths(NSString *source, NSString *destination) {
+    struct stat primary, mirror;
+    if (stat(source.fileSystemRepresentation, &primary) != 0) return;
+    BOOL exists = stat(destination.fileSystemRepresentation, &mirror) == 0 &&
+        (mirror.st_mode & S_IROTH) != 0;
+    if (exists && mirror.st_size == primary.st_size &&
+        (mirror.st_mtimespec.tv_sec > primary.st_mtimespec.tv_sec ||
+         (mirror.st_mtimespec.tv_sec == primary.st_mtimespec.tv_sec &&
+          mirror.st_mtimespec.tv_nsec >= primary.st_mtimespec.tv_nsec))) return;
+
+    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:source];
+    if (!dict) return;
+    if (exists && [dict isEqual:[NSDictionary dictionaryWithContentsOfFile:destination]]) return;
+    IOS18WritePrefsMirror(IOS18SerializePrefs(dict), destination);
+}
+
+static inline void IOS18SyncPrefsMirror(void) {
+    IOS18SyncPrefsMirrorAtPaths(kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath);
+}
+
+// This is the complete subset of settings consumed by the icon library.
+static inline uint32_t IOS18IconPreferences(NSDictionary *dict) {
+    uint32_t mask = 0;
+    if (IOS18PrefsBool(dict, @"classicSystemIcons", YES))  mask |= IOS18FeatClassicSystemIcons;
+    if (IOS18PrefsBool(dict, @"thirdPartyDeGlass", YES))   mask |= IOS18FeatThirdPartyDeGlass;
+    if (IOS18PrefsBool(dict, @"classicIconGeometry", YES)) mask |= IOS18FeatClassicIconGeom;
+    if (IOS18PrefsBool(dict, @"debugLog", NO))             mask |= IOS18FeatDebugLog;
+    return mask;
+}
+
+static inline BOOL IOS18IconRenderingChanged(uint32_t before, uint32_t after) {
+    return ((before ^ after) & IOS18FeatIconPipelineMask) != 0;
+}
+
+static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *after) {
+    notify_post(kIOS18PrefsChangedNotify);
+    uint32_t oldIcons = IOS18PrefsBool(before, @"enabled", YES) ? IOS18IconPreferences(before) : 0;
+    uint32_t newIcons = IOS18PrefsBool(after, @"enabled", YES) ? IOS18IconPreferences(after) : 0;
+    if (oldIcons != newIcons) {
+        notify_post(kIOS18IconPrefsChangedNotify);
     }
 }
 
-// Load preferences once into a single uint32_t bitmask.
-// Returns 0 when disabled via /private/var/tmp/ios18spec.disable or master switch enabled=NO.
-static inline uint32_t IOS18LoadFeatureMask(BOOL *outMasterEnabled) {
-    if (IOS18PrefsFlagFileExists("disable")) {
-        if (outMasterEnabled) *outMasterEnabled = NO;
-        return IOS18FeatNone;
-    }
+// Only the agent listens for Apply. Compare against its running configuration
+// even when the user left Settings or toggled an option back before applying.
+static inline void IOS18ApplyAndRespring(int64_t delay) {
+    notify_post(kIOS18ApplyIconsNotify);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+        notify_post(kIOS18RespringNotify);
+    });
+}
 
+static inline void IOS18RefreshIconCaches(void) {
+    notify_post(kIOS18PurgeNotify);
+    notify_post(kIOS18RefreshSBNotify);
+}
+
+// The UI constructor checks the disable file before touching any settings
+// or installing callbacks. Do not repeat that file lookup on its first load.
+static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
     NSDictionary *dict = nil;
     if (access(kIOS18PrefsCanonicalPath.fileSystemRepresentation, R_OK) == 0) {
         dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath];
@@ -124,16 +171,18 @@ static inline uint32_t IOS18LoadFeatureMask(BOOL *outMasterEnabled) {
         dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath];
     }
 
-    BOOL master = IOS18PrefsBool(dict, @"enabled", YES);
-    if (outMasterEnabled) *outMasterEnabled = master;
-    if (!master) return IOS18FeatNone;
+    if (!IOS18PrefsBool(dict, @"enabled", YES)) return IOS18FeatNone;
 
-    uint32_t m = IOS18FeatNone;
+    uint32_t m = IOS18IconPreferences(dict);
+    if (!(m & IOS18FeatDebugLog) &&
+        (IOS18PrefsFlagFileExists("debug") || IOS18PrefsFlagFileExists("debugis"))) {
+        m |= IOS18FeatDebugLog;
+    }
+    // The headless library never consults app, shell or blur preferences.
+    if (iconsOnly) return m;
+
     if (IOS18PrefsBool(dict, @"globalCompat", YES))              m |= IOS18FeatGlobalCompat;
     if (IOS18PrefsBool(dict, @"visualEffects", YES))             m |= IOS18FeatVisualEffects;
-    if (IOS18PrefsBool(dict, @"classicSystemIcons", YES))        m |= IOS18FeatClassicSystemIcons;
-    if (IOS18PrefsBool(dict, @"thirdPartyDeGlass", YES))         m |= IOS18FeatThirdPartyDeGlass;
-    if (IOS18PrefsBool(dict, @"classicIconGeometry", YES))       m |= IOS18FeatClassicIconGeom;
     if (IOS18PrefsBool(dict, @"homeDock", YES))                  m |= IOS18FeatHomeDock;
     if (IOS18PrefsBool(dict, @"homeFolders", YES))               m |= IOS18FeatHomeFolders;
     if (IOS18PrefsBool(dict, @"homeSearchAndLibrary", YES))      m |= IOS18FeatHomeSearchLibrary;
@@ -151,10 +200,9 @@ static inline uint32_t IOS18LoadFeatureMask(BOOL *outMasterEnabled) {
     if (IOS18PrefsBool(dict, @"legacyBlur", NO) || IOS18PrefsFlagFileExists("legacyblur")) {
         m |= IOS18FeatLegacyBlur;
     }
-    if (IOS18PrefsBool(dict, @"debugLog", NO) ||
-        IOS18PrefsFlagFileExists("debug") ||
-        IOS18PrefsFlagFileExists("debugis")) {
-        m |= IOS18FeatDebugLog;
-    }
     return m;
+}
+
+static inline uint32_t IOS18LoadFeatureMask(BOOL iconsOnly) {
+    return IOS18PrefsFlagFileExists("disable") ? IOS18FeatNone : IOS18ReadPrefsMask(iconsOnly);
 }
