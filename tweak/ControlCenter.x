@@ -184,12 +184,47 @@ static void IOS18SyncCCFooter(UIView *button) {
     if (fabs(material.layer.cornerRadius - r) >= 0.01) material.layer.cornerRadius = r;
 }
 
+#if DEBUG
+// The CC58 probe is opt-in and runs once, after the overlay has laid out.
+// Inspect only this window and avoid logging labels or user content.
+static void IOS18DescribeCCView(UIView *view, NSUInteger depth, NSMutableString *output) {
+    if (!view || depth > 36 || view.hidden || view.alpha < 0.01) return;
+    CGRect rect = [view convertRect:view.bounds toView:view.window];
+    BOOL glass = [view respondsToSelector:@selector(ccui_hasGlass)] && [view ccui_hasGlass];
+    [output appendFormat:@"%*s%@ %@ radius=%.1f glass=%d alpha=%.2f\n",
+            (int)depth, "", NSStringFromClass(view.class), NSStringFromCGRect(rect),
+            view.layer.cornerRadius, glass, view.alpha];
+    for (UIView *child in view.subviews) IOS18DescribeCCView(child, depth + 1, output);
+}
+
+static void IOS18ProbeCCWindow(UIView *overlay) {
+    static BOOL requested;
+    if (requested || !IOS18FeatOn(IOS18FeatDebugLog) || !overlay.window ||
+        overlay.hidden || overlay.alpha < 0.01 || CGRectIsEmpty(overlay.bounds)) return;
+    requested = YES;
+    __weak UIView *weakOverlay = overlay;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *window = weakOverlay.window;
+        if (!window || !IOS18FeatOn(IOS18FeatDebugLog)) {
+            requested = NO;
+            return;
+        }
+        NSMutableString *output = [NSMutableString stringWithString:@"Control Center geometry\n"];
+        IOS18DescribeCCView(window, 0, output);
+        IOS18DebugLog(output);
+    });
+}
+#endif
+
 %group ControlCenterClassic
 
 %hook CCUIOverlayBackgroundView
 - (void)layoutSubviews {
     %orig;
     if (!IOS18FeatOn(IOS18FeatControlCenter)) return;
+#if DEBUG
+    IOS18ProbeCCWindow(self);
+#endif
     MTMaterialView *backdrop = [self materialView];
     if ([backdrop.recipeName isEqualToString:@"overlayBackground"]) {
         Class factory = IOS18CCMaterialFactoryClass();
