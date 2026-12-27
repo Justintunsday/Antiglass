@@ -1,5 +1,5 @@
 //
-// IconServicesTweak.m — antiglass (v0.1)
+// IconServicesTweak.m — antiglass (v0.1.1)
 // Pure Objective-C + Foundation + CoreGraphics + ImageIO
 // ZERO UIKit dependency AND ZERO libsubstrate/libellekit link dependency!
 //
@@ -69,7 +69,7 @@ static inline BOOL IOS18ISFeatOn(uint32_t feat) {
 static NSString *const kIOS18IconsCacheDir =
     @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache";
 static NSString *const kIOS18CacheStampFile = @".antiglass-stamp";
-static NSString *const kIOS18PackageVersion = @"1:0.1~beta1";
+static NSString *const kIOS18PackageVersion = @"1:0.1.1~beta1";
 static NSString *const kIOS18SandboxIconsDir = @"/private/var/tmp/ios18spec-icons";
 static const char *const kIOS18AgentActiveNotify = "com.ios18spec.classicui.agentActive";
 
@@ -1608,7 +1608,7 @@ static void IOS18ClassicIconsInit(void) {
 
         if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             if (kIsIconServicesAgent && IOS18ISFeatOn(IOS18FeatDebugLog)) {
-                IOS18ISLog(@"v0.1 icon pipeline disabled via prefs/flag in iconservicesagent");
+                IOS18ISLog(@"v0.1.1 icon pipeline disabled via prefs/flag in iconservicesagent");
             }
             return;
         }
@@ -1631,7 +1631,7 @@ static void IOS18ClassicIconsInit(void) {
              [kISProcessName isEqualToString:@"Spotlight"] ||
              [kISProcessName isEqualToString:@"SharingViewService"])) {
             IOS18ISLog([NSString stringWithFormat:
-                @"v0.1 active (agent=%d, agentActive=%d, mask=0x%06x, IS=%d, IF=%d, CUI=%d, icons=%@)",
+                @"v0.1.1 active (agent=%d, agentActive=%d, mask=0x%06x, IS=%d, IF=%d, CUI=%d, icons=%@)",
                 (int)kIsIconServicesAgent,
                 (int)IOS18IsIconServicesAgentActive(),
                 IOS18ISFeatureMask(),

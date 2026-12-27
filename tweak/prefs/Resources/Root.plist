@@ -33,7 +33,7 @@
 			<key>label</key>
 			<string>全局去玻璃与系统材质</string>
 			<key>footerText</key>
-			<string>控制第三方与系统应用内的经典兼容模式及毛玻璃效果回退（SpringBoard / PosterBoard / Spotlight / iconservicesagent 自动保持排除）。</string>
+			<string>控制应用内的经典兼容模式和毛玻璃回退。Spotlight 仅在同时开启经典兼容模式和搜索选项时使用 UIKit 兼容键。SpringBoard、PosterBoard 与图标服务保持排除。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -147,7 +147,7 @@
 			<key>key</key>
 			<string>homeSearchAndLibrary</string>
 			<key>label</key>
-			<string>搜索药丸、App 资源库与编辑菜单</string>
+			<string>Spotlight、搜索药丸、App 资源库与编辑菜单</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -341,7 +341,7 @@
 			<key>label</key>
 			<string>应用与维护</string>
 			<key>footerText</key>
-			<string>antiglass v0.1 Beta 1 · iOS 26.6.2 → iOS 18.5 还原</string>
+			<string>antiglass v0.1.1 Beta 1 · iOS 26.6.2 → iOS 18.5 还原</string>
 		</dict>
 		<dict>
 			<key>action</key>

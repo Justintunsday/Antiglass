@@ -1,5 +1,5 @@
 //
-// Tweak.x — antiglass (v0.1)
+// Tweak.x — antiglass (v0.1.1)
 // Core runtime entry point, fast-path feature-flag & Liquid Glass rollback,
 // shared UI/material helpers, and sandbox icon mirror for SpringBoard.
 //
@@ -737,7 +737,7 @@ extern void AGInstallGlassSettings(void);
         }
 
         if (initialMask & IOS18FeatDebugLog) {
-            IOS18DebugLog([NSString stringWithFormat:@"v0.1 loaded in %@ (pid=%d, kind=%u, mask=0x%06x)",
+            IOS18DebugLog([NSString stringWithFormat:@"v0.1.1 loaded in %@ (pid=%d, kind=%u, mask=0x%06x)",
                            procName, getpid(), (unsigned)kIOS18ProcKind, initialMask]);
         }
     }
