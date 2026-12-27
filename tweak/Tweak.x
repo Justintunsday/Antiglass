@@ -504,7 +504,7 @@ static void IOS18SyncClassicIconsToSandboxMirror(void) {
     }
     if (updated > 0) {
         IOS18DebugLog([NSString stringWithFormat:@"Mirrored %lu classic system icons -> %@", (unsigned long)updated, dstDir]);
-        notify_post("com.ios18spec.classicui.purgeIcons");
+        notify_post(kIOS18PurgeNotify);
     }
 }
 
@@ -551,7 +551,7 @@ static void IOS18PurgeSpringBoardIconCaches(void) {
 @end
 
 static void IOS18TriggerCleanRespring(void) {
-    IOS18SyncPrefsMirror(nil);
+    IOS18SyncPrefsMirror();
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             Class fbCls = NSClassFromString(@"FBSystemService");
@@ -595,7 +595,7 @@ extern void AGInstallGlassSettings(void);
             // Always mirror persistent preferences into /private/var/tmp/ios18spec-prefs.plist
             // and register Respring / Icon Refresh listeners even if master switch is OFF,
             // so the user can toggle antiglass back ON from Settings and Respring cleanly.
-            IOS18SyncPrefsMirror(nil);
+            IOS18SyncPrefsMirror();
             static int sSBRespringToken = 0;
             notify_register_dispatch(kIOS18RespringNotify,
                                      &sSBRespringToken,
@@ -605,7 +605,7 @@ extern void AGInstallGlassSettings(void);
                 IOS18TriggerCleanRespring();
             });
             static int sSBRefreshToken = 0;
-            notify_register_dispatch("com.ios18spec.classicui.refreshSpringBoard",
+            notify_register_dispatch(kIOS18RefreshSBNotify,
                                      &sSBRefreshToken,
                                      dispatch_get_main_queue(),
                                      ^(int token) {
@@ -641,7 +641,7 @@ extern void AGInstallGlassSettings(void);
                                  dispatch_get_main_queue(),
                                  ^(int token) {
             (void)token;
-            if (kIsSystemShellProcess) IOS18SyncPrefsMirror(nil);
+            if (kIsSystemShellProcess) IOS18SyncPrefsMirror();
             IOS18ReloadRuntimePrefs();
         });
 

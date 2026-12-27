@@ -30,7 +30,6 @@
 
 @implementation AntiglassRootListController {
     NSMutableDictionary<NSString *, id> *_prefs;
-    BOOL _iconPrefsDirty;
 }
 
 - (NSMutableDictionary<NSString *, id> *)_loadPrefsDict {
@@ -43,10 +42,7 @@
 
 - (void)_persistPrefsDict:(NSDictionary *)dict {
     if (!dict) return;
-    NSData *data = [NSPropertyListSerialization dataWithPropertyList:dict
-                                                              format:NSPropertyListBinaryFormat_v1_0
-                                                             options:0
-                                                               error:nil];
+    NSData *data = IOS18SerializePrefs(dict);
     if (data.length) {
         [data writeToFile:kIOS18PrefsCanonicalPath atomically:YES];
         chmod(kIOS18PrefsCanonicalPath.fileSystemRepresentation, 0644);
@@ -57,8 +53,7 @@
                              kCFPreferencesCurrentUser,
                              kCFPreferencesAnyHost);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kIOS18PrefsDomain);
-    IOS18SyncPrefsMirror(dict);
-    notify_post(kIOS18PrefsChangedNotify);
+    IOS18WritePrefsMirror(data, kIOS18PrefsMirrorPath);
 }
 
 - (NSArray *)specifiers {
@@ -92,31 +87,13 @@
     NSString *key = [specifier propertyForKey:@"key"];
     if (!key.length) return;
 
-    if (value) {
-        _prefs[key] = value;
-    } else {
-        [_prefs removeObjectForKey:key];
-    }
-
-    if ([key isEqualToString:@"enabled"] ||
-        [key isEqualToString:@"classicSystemIcons"] ||
-        [key isEqualToString:@"thirdPartyDeGlass"] ||
-        [key isEqualToString:@"classicIconGeometry"]) {
-        _iconPrefsDirty = YES;
-    }
-
-    [self _persistPrefsDict:_prefs];
-}
-
-- (void)_performRespringWithIconPurge:(BOOL)purgeIcons {
-    [self _persistPrefsDict:_prefs ?: [self _loadPrefsDict]];
-    if (purgeIcons || _iconPrefsDirty) {
-        _iconPrefsDirty = NO;
-        notify_post("com.ios18spec.classicui.purgeIcons");
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        notify_post(kIOS18RespringNotify);
-    });
+    if ((_prefs[key] == value) || [_prefs[key] isEqual:value]) return;
+    NSMutableDictionary *next = _prefs.mutableCopy;
+    if (value) next[key] = value;
+    else [next removeObjectForKey:key];
+    [self _persistPrefsDict:next];
+    IOS18PostPrefsChange(_prefs, next);
+    _prefs = next;
 }
 
 - (void)confirmRespring {
@@ -124,24 +101,20 @@
                                                                 message:@"将应用当前 antiglass 设置并重启主屏幕。"
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"立即注销"
                                            style:UIAlertActionStyleDestructive
                                          handler:^(__unused UIAlertAction *action) {
-        [weakSelf _performRespringWithIconPurge:NO];
+        IOS18ApplyAndRespring(NSEC_PER_SEC / 4);
     }]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)applyAndRespring {
-    [self _performRespringWithIconPurge:YES];
+    IOS18ApplyAndRespring(NSEC_PER_SEC / 4);
 }
 
 - (void)purgeIconCaches {
-    [self _persistPrefsDict:_prefs ?: [self _loadPrefsDict]];
-    _iconPrefsDirty = NO;
-    notify_post("com.ios18spec.classicui.purgeIcons");
-    notify_post("com.ios18spec.classicui.refreshSpringBoard");
+    IOS18RefreshIconCaches();
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已发送图标缓存刷新"
                                                                 message:@"已通知 iconservicesagent 与主屏幕重建图标缓存。如部分界面仍显示旧缓存，可点击「应用更改并注销主屏幕」。"
                                                          preferredStyle:UIAlertControllerStyleAlert];
@@ -160,13 +133,13 @@
                                          handler:^(__unused UIAlertAction *action) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
+        NSDictionary *previous = s->_prefs ?: [s _loadPrefsDict];
         s->_prefs = [NSMutableDictionary dictionary];
-        s->_iconPrefsDirty = YES;
         [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:kIOS18PrefsDomain];
         CFPreferencesAppSynchronize((__bridge CFStringRef)kIOS18PrefsDomain);
         unlink(kIOS18PrefsCanonicalPath.fileSystemRepresentation);
         unlink(kIOS18PrefsMirrorPath.fileSystemRepresentation);
-        notify_post(kIOS18PrefsChangedNotify);
+        IOS18PostPrefsChange(previous, s->_prefs);
         [s reloadSpecifiers];
         UIAlertController *done = [UIAlertController alertControllerWithTitle:@"已恢复默认设置"
                                                                       message:@"是否立即注销主屏幕使所有默认项生效？"
@@ -175,7 +148,7 @@
         [done addAction:[UIAlertAction actionWithTitle:@"立即注销"
                                                  style:UIAlertActionStyleDefault
                                                handler:^(__unused UIAlertAction *a2) {
-            [s _performRespringWithIconPurge:YES];
+            IOS18ApplyAndRespring(NSEC_PER_SEC / 4);
         }]];
         [s presentViewController:done animated:YES completion:nil];
     }]];
