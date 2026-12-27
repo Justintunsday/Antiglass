@@ -114,51 +114,22 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     }
 }
 
-static BOOL AGEmojiContains(UIView *button, CGPoint p) {
-    if (!AGEnabled() || button.hidden || !button.userInteractionEnabled ||
-        button.bounds.size.width >= 24 || button.center.x > 60 ||
-        button.superview.bounds.size.width < 300) return NO;
-    // The compatibility button is 11 pt tall and draws its glyph 15 pt above center.
-    return fabs(p.x - CGRectGetMidX(button.bounds)) <= 22 &&
-           fabs(p.y - CGRectGetMidY(button.bounds) + 15) <= 22;
-}
-
-%group AGSpotlightInput
-%hook UIKeyboardDockItemButton
-- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
-    if (AGEmojiContains((UIView *)self,p)) return YES;
-    return %orig;
-}
-%end
-%end
-
-%group AGSpotlightDock
-%hook UIKeyboardDockView
-- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)event {
-    UIView *dock = (UIView *)self;
-    UIView *hit = %orig;
-    if (hit != dock) return hit;
-    for (UIView *button in dock.subviews) {
-        if (![button isKindOfClass:NSClassFromString(@"UIKeyboardDockItemButton")]) continue;
-        if (AGEmojiContains(button,[button convertPoint:p fromView:dock])) return button;
+// On the 393x852 vPhone the reported points/mm is ~0.984. UIKit builds
+// an 11 pt dock button and subtracts 12.49 pt for its tap action region.
+// Normalize the invalid metric so UIKit lays out and tracks both keys.
+%group AGSpotlightMetrics
+%hook UIScreen
+- (CGFloat)_nativePointsPerMillimeter {
+    CGFloat value = %orig;
+    UIScreen *screen = (UIScreen *)self;
+    if (value < 2 && AGEnabled() && screen.nativeScale == 3 &&
+        CGSizeEqualToSize(screen.nativeBounds.size, CGSizeMake(1179,2556))) {
+        return 460.0 / (3.0 * 25.4);
     }
-    return hit;
-}
-- (void)layoutSubviews {
-    %orig;
-    UIView *dock = (UIView *)self;
-    if (!AGEnabled() || dock.hidden || CGRectGetWidth(dock.bounds) < 300) return;
-    CGFloat width = CGRectGetWidth(dock.bounds);
-    for (UIView *button in dock.subviews) {
-        if (![button isKindOfClass:NSClassFromString(@"UIKeyboardDockItemButton")]) continue;
-        CGPoint p = button.center;
-        if (p.x < 24 || p.x > width - 24)
-            button.center = CGPointMake(p.x < width/2 ? 40 : width - 40, p.y);
-    }
+    return value;
 }
 %end
 %end
-
 %group AGSpotlightSuggestions
 %hook SearchUIMultiResultAppCollectionCell
 - (void)layoutSubviews {
@@ -201,6 +172,7 @@ static BOOL AGEmojiContains(UIView *button, CGPoint p) {
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
     AGKeepFieldVisible(header);
+    if (kIOS18DebugLog) IOS18DebugLog(@"AG field layout");
 
 
 }
@@ -237,13 +209,8 @@ void IOS18InitSpotlightSearch(void) {
         if ([suggestion isSubclassOfClass:UICollectionViewCell.class]) {
             %init(AGSpotlightSuggestions, SearchUIMultiResultAppCollectionCell=suggestion);
         }
-        Class dock = NSClassFromString(@"UIKeyboardDockView");
-        if ([dock isSubclassOfClass:UIView.class]) {
-            Class item = NSClassFromString(@"UIKeyboardDockItemButton");
-            if ([item isSubclassOfClass:UIView.class]) {
-                %init(AGSpotlightInput, UIKeyboardDockItemButton=item);
-            }
-            %init(AGSpotlightDock, UIKeyboardDockView=dock);
+        if ([UIScreen instancesRespondToSelector:NSSelectorFromString(@"_nativePointsPerMillimeter")]) {
+            %init(AGSpotlightMetrics);
         }
         Class header = NSClassFromString(@"SPUIHeaderBlurView");
         if ([header isSubclassOfClass:UIVisualEffectView.class]) {
