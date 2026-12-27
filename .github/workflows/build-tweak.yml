@@ -6,6 +6,7 @@ on:
     paths:
       - 'tweak/**'
       - 'tools/test_icon_mask.c'
+      - 'tools/test_icon_bevel.c'
       - 'tools/test_icon_prefs.m'
       - '.github/workflows/build-tweak.yml'
   workflow_dispatch:
@@ -21,6 +22,11 @@ jobs:
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_icon_mask.c -o "$RUNNER_TEMP/test-icon-mask"
           "$RUNNER_TEMP/test-icon-mask"
+
+      - name: Verify in-place bevel rendering against a source copy
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_icon_bevel.c -lm -o "$RUNNER_TEMP/test-icon-bevel"
+          "$RUNNER_TEMP/test-icon-bevel"
 
       - name: Verify preference notifications and mirror updates
         run: |

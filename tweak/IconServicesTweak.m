@@ -46,6 +46,7 @@
 #import <stdatomic.h>
 
 #import "FlatStack.h"
+#import "IconBevel.h"
 #import "Prefs.h"
 
 // Background preference callbacks and concurrent image requests share one
@@ -401,150 +402,6 @@ static id IOS18WrapCGImageInIFImage(CGImageRef cgImg, double scale) {
 // gradients, background grids, colors, and foreground artwork without dimming,
 // blurring, or cropping.
 // ----------------------------------------------------------------------------
-static inline uint8_t IOS18ClampU8(double v) {
-    if (v <= 0.0) return 0;
-    if (v >= 255.0) return 255;
-    return (uint8_t)(v + 0.5);
-}
-
-static inline void IOS18SampleBilinearBGRA(const uint8_t *buf, size_t stride, size_t N,
-                                           double fx, double fy,
-                                           double *outB, double *outG, double *outR, double *outA) {
-    double maxCoord = (double)(N - 1);
-    if (fx < 0.0) fx = 0.0; else if (fx > maxCoord) fx = maxCoord;
-    if (fy < 0.0) fy = 0.0; else if (fy > maxCoord) fy = maxCoord;
-
-    size_t x0 = (size_t)fx;
-    size_t y0 = (size_t)fy;
-    size_t x1 = (x0 + 1 < N) ? (x0 + 1) : x0;
-    size_t y1 = (y0 + 1 < N) ? (y0 + 1) : y0;
-    double tx = fx - (double)x0;
-    double ty = fy - (double)y0;
-    double omx = 1.0 - tx;
-    double omy = 1.0 - ty;
-    double w00 = omx * omy;
-    double w10 = tx * omy;
-    double w01 = omx * ty;
-    double w11 = tx * ty;
-
-    const uint8_t *p00 = buf + y0 * stride + x0 * 4;
-    const uint8_t *p10 = buf + y0 * stride + x1 * 4;
-    const uint8_t *p01 = buf + y1 * stride + x0 * 4;
-    const uint8_t *p11 = buf + y1 * stride + x1 * 4;
-
-    *outB = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
-    *outG = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
-    *outR = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
-    *outA = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
-}
-
-static inline void IOS18SampleNormLumAlpha(const uint8_t *buf, size_t stride, size_t N,
-                                           double nx, double ny, double *outLum, double *outAlpha) {
-    double b, g, r, a;
-    IOS18SampleBilinearBGRA(buf, stride, N, nx * (double)(N - 1), ny * (double)(N - 1), &b, &g, &r, &a);
-    *outLum = 0.299 * r + 0.587 * g + 0.114 * b;
-    *outAlpha = a;
-}
-
-static void IOS18DiagBevelMetrics(const uint8_t *buf, size_t stride, size_t N, int corner,
-                                  double *outInLum, double *outPeakHi) {
-    static const double kOutT[3] = { 0.028, 0.034, 0.040 };
-    static const double kInT[3]  = { 0.095, 0.105, 0.115 };
-    static const double kBandT[7] = { 0.050, 0.054, 0.058, 0.062, 0.066, 0.070, 0.074 };
-
-    double outSum = 0.0, inSum = 0.0, maxBand = -1e9;
-    for (int i = 0; i < 3; i++) {
-        double t = kOutT[i], l = 0.0, a = 0.0;
-        double nx = (corner == 0 || corner == 3) ? t : (1.0 - t);
-        double ny = (corner == 0 || corner == 2) ? t : (1.0 - t);
-        IOS18SampleNormLumAlpha(buf, stride, N, nx, ny, &l, &a);
-        outSum += l;
-    }
-    for (int i = 0; i < 3; i++) {
-        double t = kInT[i], l = 0.0, a = 0.0;
-        double nx = (corner == 0 || corner == 3) ? t : (1.0 - t);
-        double ny = (corner == 0 || corner == 2) ? t : (1.0 - t);
-        IOS18SampleNormLumAlpha(buf, stride, N, nx, ny, &l, &a);
-        inSum += l;
-    }
-    for (int i = 0; i < 7; i++) {
-        double t = kBandT[i], l = 0.0, a = 0.0;
-        double nx = (corner == 0 || corner == 3) ? t : (1.0 - t);
-        double ny = (corner == 0 || corner == 2) ? t : (1.0 - t);
-        IOS18SampleNormLumAlpha(buf, stride, N, nx, ny, &l, &a);
-        if (l > maxBand) maxBand = l;
-    }
-    double outL = outSum / 3.0;
-    double inL  = inSum / 3.0;
-    if (outInLum) *outInLum = inL;
-    if (outPeakHi) *outPeakHi = maxBand - fmax(outL, inL);
-}
-
-static BOOL IOS18EvaluateBevelSignature(const uint8_t *buf, size_t stride, size_t N,
-                                        BOOL prescreen,
-                                        BOOL *outSigStd, BOOL *outSigWhite,
-                                        double *outTlHi, double *outBrHi, double *outTrHi, double *outBlHi) {
-    double l1 = 0.0, a1 = 0.0, l2 = 0.0, a2 = 0.0;
-    IOS18SampleNormLumAlpha(buf, stride, N, 0.03, 0.03, &l1, &a1);
-    IOS18SampleNormLumAlpha(buf, stride, N, 0.97, 0.97, &l2, &a2);
-    if (a1 < (prescreen ? 170.0 : 200.0) || a2 < (prescreen ? 170.0 : 200.0)) {
-        return NO;
-    }
-
-    double tlIn = 0.0, tlHi = 0.0, brHi = 0.0, trHi = 0.0, blHi = 0.0;
-    IOS18DiagBevelMetrics(buf, stride, N, 0, &tlIn, &tlHi);
-    IOS18DiagBevelMetrics(buf, stride, N, 1, NULL, &brHi);
-    IOS18DiagBevelMetrics(buf, stride, N, 2, NULL, &trHi);
-    IOS18DiagBevelMetrics(buf, stride, N, 3, NULL, &blHi);
-
-    double minDiag = fmin(tlHi, brHi);
-    double maxOffDiag = fmax(trHi, blHi);
-    BOOL sigStd = prescreen
-        ? (tlHi >= 9.0 && brHi >= 9.0 && (minDiag > maxOffDiag + 6.0))
-        : (tlHi >= 14.0 && brHi >= 14.0 && (minDiag > maxOffDiag + 10.0));
-
-    BOOL sigWhite = NO;
-    if (!sigStd && tlIn >= (prescreen ? 240.0 : 245.0) &&
-        brHi >= (prescreen ? 6.0 : 10.0) &&
-        (brHi > maxOffDiag + (prescreen ? 4.0 : 7.0))) {
-        if (prescreen) {
-            sigWhite = YES;
-        } else {
-            static const double kEdgeX[5] = { 0.35, 0.425, 0.50, 0.575, 0.65 };
-            static const double kRimY[4]  = { 0.996, 0.992, 0.986, 0.980 };
-            double botIn = 0.0;
-            for (int i = 0; i < 5; i++) {
-                double l = 0.0, a = 0.0;
-                IOS18SampleNormLumAlpha(buf, stride, N, kEdgeX[i], 0.955, &l, &a);
-                botIn += l;
-            }
-            botIn /= 5.0;
-            double botRim = -1e9;
-            for (int j = 0; j < 4; j++) {
-                double s = 0.0;
-                for (int i = 0; i < 5; i++) {
-                    double l = 0.0, a = 0.0;
-                    IOS18SampleNormLumAlpha(buf, stride, N, kEdgeX[i], kRimY[j], &l, &a);
-                    s += l;
-                }
-                s /= 5.0;
-                if (s > botRim) botRim = s;
-            }
-            if ((botRim - botIn) >= 3.5) {
-                sigWhite = YES;
-            }
-        }
-    }
-
-    if (outSigStd) *outSigStd = sigStd;
-    if (outSigWhite) *outSigWhite = sigWhite;
-    if (outTlHi) *outTlHi = tlHi;
-    if (outBrHi) *outBrHi = brHi;
-    if (outTrHi) *outTrHi = trHi;
-    if (outBlHi) *outBlHi = blHi;
-    return sigStd || sigWhite;
-}
-
 static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize targetSize, double targetScale) CF_RETURNS_RETAINED {
     if (!src) return NULL;
     size_t srcW = CGImageGetWidth(src);
@@ -554,12 +411,10 @@ static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize tar
     size_t N = 256;
     if (isfinite(targetSize.width) && isfinite(targetSize.height) && isfinite(targetScale) &&
         targetSize.width > 0.0 && targetSize.height > 0.0 && targetScale > 0.0) {
-        size_t reqPx = (size_t)ceil(fmax(targetSize.width, targetSize.height) * targetScale);
-        N = (reqPx < 128) ? 128 : reqPx;
+        double reqPx = ceil(fmax(targetSize.width, targetSize.height) * targetScale);
+        N = (size_t)fmin(512.0, fmax(128.0, reqPx));
     }
     if (N > srcW) N = srcW;
-    if (N > 512) N = 512;
-    if (N < 48) return NULL;
 
     CGColorSpaceRef srcCS = CGImageGetColorSpace(src);
     CGColorSpaceRef cs = (srcCS && CGColorSpaceGetModel(srcCS) == kCGColorSpaceModelRGB)
@@ -621,72 +476,14 @@ static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize tar
         return NULL;
     }
 
-    BOOL sigStd = NO, sigWhite = NO;
+    bool sigStd = false, sigWhite = false;
     double tlHi = 0.0, brHi = 0.0, trHi = 0.0, blHi = 0.0;
     if (!IOS18EvaluateBevelSignature(buf, stride, N, NO, &sigStd, &sigWhite, &tlHi, &brHi, &trHi, &blHi)) {
         CGContextRelease(ctx);
         return NULL;
     }
 
-    size_t totalBytes = stride * N;
-    uint8_t *copy = (uint8_t *)malloc(totalBytes);
-    if (!copy) {
-        CGContextRelease(ctx);
-        return NULL;
-    }
-    memcpy(copy, buf, totalBytes);
-
-    double cx = 0.5 * (double)(N - 1);
-    double cy = 0.5 * (double)(N - 1);
-    double inset = 0.026 * (double)N;
-    double rc = 0.205 * (double)N;
-    double rcSq = rc * rc;
-    double halfBox = 0.5 * (double)N - inset - rc;
-    double targetR = rc - 0.002 * (double)N;
-
-    for (size_t y = 0; y < N; y++) {
-        double dy = (double)y - cy;
-        double ady = fabs(dy);
-        double qy = ady - halfBox;
-        double oy = (qy > 0.0) ? qy : 0.0;
-        uint8_t *rowOut = buf + y * stride;
-
-        // Compute interior horizontal skip range where dist <= rc (eliminates ~85% of hypot() calls!)
-        double skipAdxMax = -1.0;
-        if (oy <= rc) {
-            skipAdxMax = halfBox + ((oy == 0.0) ? rc : sqrt(fmax(0.0, rcSq - oy * oy))) - 1e-6;
-        }
-
-        for (size_t x = 0; x < N; x++) {
-            double dx = (double)x - cx;
-            double adx = fabs(dx);
-            if (adx <= skipAdxMax) {
-                // Jump straight past the untouched interior span to the right rim
-                double rightStart = floor(cx + skipAdxMax);
-                if (rightStart > (double)x) {
-                    x = (rightStart < (double)N) ? (size_t)rightStart : (N - 1);
-                }
-                continue;
-            }
-            double qx = adx - halfBox;
-            double ox = (qx > 0.0) ? qx : 0.0;
-            double dist = hypot(ox, oy);
-            if (dist > rc) {
-                double sc = targetR / dist;
-                double sx = cx + ((dx >= 0.0 ? 1.0 : -1.0) * ((qx > 0.0) ? (halfBox + ox * sc) : adx));
-                double sy = cy + ((dy >= 0.0 ? 1.0 : -1.0) * ((qy > 0.0) ? (halfBox + oy * sc) : ady));
-                double b, g, r, a;
-                IOS18SampleBilinearBGRA(copy, stride, N, sx, sy, &b, &g, &r, &a);
-                uint8_t *dst = rowOut + x * 4;
-                dst[0] = IOS18ClampU8(b);
-                dst[1] = IOS18ClampU8(g);
-                dst[2] = IOS18ClampU8(r);
-                dst[3] = IOS18ClampU8(a);
-            }
-        }
-    }
-
-    free(copy);
+    IOS18RemoveBevelBGRA(buf, stride, N);
     CGImageRef outImg = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
 
@@ -780,10 +577,8 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
     }
     if (!src) return nil;
 
-    size_t pxW = (size_t)ceil(size.width * scale);
-    size_t pxH = (size_t)ceil(size.height * scale);
-    if (pxW < 16) pxW = 16; else if (pxW > 1024) pxW = 1024;
-    if (pxH < 16) pxH = 16; else if (pxH > 1024) pxH = 1024;
+    size_t pxW = (size_t)fmin(1024.0, fmax(16.0, ceil(size.width * scale)));
+    size_t pxH = (size_t)fmin(1024.0, fmax(16.0, ceil(size.height * scale)));
 
     CGContextRef ctx = CGBitmapContextCreate(
         NULL, pxW, pxH, 8, 0, IOS18DisplayP3Space(),
