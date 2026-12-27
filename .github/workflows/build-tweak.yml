@@ -72,16 +72,27 @@ jobs:
             mkdir -p "$RUNNER_TEMP/check-$tag" "$RUNNER_TEMP/data-$tag"
             (cd "$RUNNER_TEMP/check-$tag" && ar x "$deb")
             tar -xf "$RUNNER_TEMP/check-$tag"/data.tar.* -C "$RUNNER_TEMP/data-$tag"
+            tar -xf "$RUNNER_TEMP/check-$tag"/control.tar.* -C "$RUNNER_TEMP/check-$tag"
+            local root="$RUNNER_TEMP/data-$tag"
+            local arch=iphoneos-arm64e
+            if [ "$tag" = rootless ]; then
+              root="$root/var/jb"
+              arch=iphoneos-arm64
+            fi
+            local metadata="$RUNNER_TEMP/check-$tag/control"
+            grep -Fx "Architecture: $arch" "$metadata"
+            grep -Fx "$(grep '^Version:' control)" "$metadata"
+            grep -Fx 'Package: com.ios18spec.classicui' "$metadata"
+            local name
             for name in IOS18ClassicUI IOS18ClassicIcons; do
-              local lib plist
-              lib="$(find "$RUNNER_TEMP/data-$tag" -path "*/Library/MobileSubstrate/DynamicLibraries/${name}.dylib" -print -quit)"
-              plist="$(find "$RUNNER_TEMP/data-$tag" -path "*/Library/MobileSubstrate/DynamicLibraries/${name}.plist" -print -quit)"
-              if [ -z "$lib" ] || [ -z "$plist" ]; then
+              local lib="$root/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
+              if [ ! -f "$lib" ] || [ ! -f "${lib%.dylib}.plist" ]; then
                 echo "ERROR: Missing ${name}.dylib or ${name}.plist in $tag package!"
                 find "$RUNNER_TEMP/data-$tag" -maxdepth 6
                 exit 1
               fi
               lipo -info "$lib"
+              lipo "$lib" -verify_arch arm64 arm64e
               lipo "$lib" -thin arm64e -output "$RUNNER_TEMP/$tag-$name.arm64e"
               python3 - "$RUNNER_TEMP/$tag-$name.arm64e" "$tag/$name.dylib" <<'PY'
           import struct, sys
@@ -99,15 +110,15 @@ jobs:
                 fi
               fi
             done
-            local prefbin prefplist
-            prefbin="$(find "$RUNNER_TEMP/data-$tag" -path "*/Library/PreferenceBundles/AntiglassPrefs.bundle/AntiglassPrefs" -print -quit)"
-            prefplist="$(find "$RUNNER_TEMP/data-$tag" -path "*/Library/PreferenceLoader/Preferences/AntiglassPrefs.plist" -print -quit)"
-            if [ -z "$prefbin" ] || [ -z "$prefplist" ]; then
+            local prefbin="$root/Library/PreferenceBundles/AntiglassPrefs.bundle/AntiglassPrefs"
+            local prefplist="$root/Library/PreferenceLoader/Preferences/AntiglassPrefs.plist"
+            if [ ! -f "$prefbin" ] || [ ! -f "$prefplist" ]; then
               echo "ERROR: Missing AntiglassPrefs.bundle or AntiglassPrefs.plist in $tag package!"
               find "$RUNNER_TEMP/data-$tag" -maxdepth 6
               exit 1
             fi
             lipo -info "$prefbin"
+            lipo "$prefbin" -verify_arch arm64 arm64e
             lipo "$prefbin" -thin arm64e -output "$RUNNER_TEMP/$tag-AntiglassPrefs.arm64e"
             python3 - "$RUNNER_TEMP/$tag-AntiglassPrefs.arm64e" "$tag/AntiglassPrefs" <<'PY'
           import struct, sys
