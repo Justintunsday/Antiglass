@@ -207,6 +207,14 @@ void IOS18InitSpotlightSearch(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (IOS18FeatOn(IOS18FeatDebugLog)) IOS18DebugLog([NSString stringWithFormat:@"Spotlight compatibility=%d",
              [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue]]);
+#if DEBUG
+        // Keep the compatibility-only experiment available to developers
+        // without disabling normal Spotlight styling in release packages.
+        if (IOS18PrefsFlagFileExists("spotlightcompat")) {
+            IOS18DebugLog(@"Spotlight: compatibility-only test, skipping custom surfaces");
+            return;
+        }
+#endif
         AGSurfaces = [NSHashTable weakObjectsHashTable];
         Class transition = NSClassFromString(@"SPUIDynamicKeyboardVisualEffectView");
         if ([transition isSubclassOfClass:UIView.class]) {
