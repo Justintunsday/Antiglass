@@ -310,9 +310,16 @@ static BOOL hook_os_feature_enabled_impl(const char *domain, const char *feature
     return orig_os_feature_enabled_impl(domain, feature);
 }
 
+// Spotlight opts in to the UIKit key only while both switches are on.
+// Its keyboard must keep the system feature flags and Solarium behavior.
+static inline BOOL IOS18UseCompatibilityKey(void) {
+    uint32_t mask = IOS18RuntimeFeatureMask();
+    return (mask & IOS18FeatGlobalCompat) && (!kIsSpotlightProcess || (mask & IOS18FeatHomeSearchLibrary));
+}
+
 static CFTypeRef (*orig_CFBundleGetValueForInfoDictionaryKey)(CFBundleRef bundle, CFStringRef key);
 static CFTypeRef hook_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, CFStringRef key) {
-    if (IOS18FeatOn(IOS18FeatGlobalCompat) && bundle && key &&
+    if (IOS18UseCompatibilityKey() && bundle && key &&
         bundle == CFBundleGetMainBundle() &&
         CFEqual(key, CFSTR("UIDesignRequiresCompatibility"))) {
         return kCFBooleanTrue;
@@ -323,7 +330,7 @@ static CFTypeRef hook_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, C
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef bundle);
 static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
     CFDictionaryRef orig = orig_CFBundleGetInfoDictionary(bundle);
-    if (IOS18FeatOn(IOS18FeatGlobalCompat) && bundle && orig && bundle == CFBundleGetMainBundle()) {
+    if (IOS18UseCompatibilityKey() && bundle && orig && bundle == CFBundleGetMainBundle()) {
         if (CFDictionaryGetValue(orig, CFSTR("UIDesignRequiresCompatibility")) != kCFBooleanTrue) {
             static CFDictionaryRef sPatchedCFDict = NULL;
             static dispatch_once_t once;
@@ -344,7 +351,7 @@ static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
 %hook NSBundle
 
 - (id)objectForInfoDictionaryKey:(NSString *)key {
-    if (IOS18FeatOn(IOS18FeatGlobalCompat) &&
+    if (IOS18UseCompatibilityKey() &&
         self == [NSBundle mainBundle] &&
         [key isEqualToString:@"UIDesignRequiresCompatibility"]) {
         return @YES;
@@ -354,7 +361,7 @@ static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
 
 - (NSDictionary<NSString *, id> *)infoDictionary {
     NSDictionary<NSString *, id> *orig = %orig;
-    if (IOS18FeatOn(IOS18FeatGlobalCompat) && self == [NSBundle mainBundle] && orig) {
+    if (IOS18UseCompatibilityKey() && self == [NSBundle mainBundle] && orig) {
         if (![orig[@"UIDesignRequiresCompatibility"] boolValue]) {
             static os_unfair_lock sDictLock = OS_UNFAIR_LOCK_INIT;
             static NSDictionary<NSString *, id> *sLastOrig = nil;

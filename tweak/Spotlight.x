@@ -1,17 +1,23 @@
 #import "Common.h"
-static char AGGradientKey;
+
+// All tracked views and style changes are confined to the main queue.
+// Track the layout owners directly, even if the keyboard starts with
+// Reduce Transparency on and no gradient is available yet.
+static char AGStyleKey;
 static NSUInteger AGEpoch = 1;
 static NSHashTable<UIView *> *AGSurfaces;
+static Class AGGaussianClass, AGGradientClass, AGSearchHeaderClass;
+static Class AGHeaderBlurClass, AGFieldClass, AGSuggestionIconClass;
+
 static BOOL AGEnabled(void) { return IOS18FeatOn(IOS18FeatHomeSearchLibrary); }
-static BOOL AGNeedsUpdate(UIView *view, const void *key) {
-    NSUInteger stamp = (AGEpoch << 4) | (view.traitCollection.userInterfaceStyle << 1)
-        | UIAccessibilityIsReduceTransparencyEnabled();
-    if ([objc_getAssociatedObject(view,key) unsignedIntegerValue] == stamp) return NO;
-    [AGSurfaces addObject:view];
-    objc_setAssociatedObject(view,key,@(stamp),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+static BOOL AGNeedsUpdate(UIView *view, BOOL reduced) {
+    NSUInteger style = (NSUInteger)view.traitCollection.userInterfaceStyle;
+    NSUInteger stamp = (AGEpoch << 4) | (style << 1) | (NSUInteger)reduced;
+    if ([objc_getAssociatedObject(view, &AGStyleKey) unsignedIntegerValue] == stamp) return NO;
+    objc_setAssociatedObject(view, &AGStyleKey, @(stamp), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
 }
-
 
 @interface UIBlurEffect (AGSearchBlur)
 + (instancetype)_effectWithBlurRadius:(CGFloat)radius scale:(CGFloat)scale;
@@ -28,9 +34,8 @@ static BOOL AGNeedsUpdate(UIView *view, const void *key) {
 // iPhone17,3 22F76, SpotlightUIInternal, bottomSearchFieldEnabled path.
 // SPUITextField already measures 48 pt on 23G90 at default text size.
 // Keep its dynamic sizing, cursor, accessories and keyboard transitions.
-static void AGApplySearchEffects(UIVisualEffectView *header) {
+static void AGApplySearchEffects(UIVisualEffectView *header, BOOL reduced) {
     Class<AGSearchColourEffects> colour = (Class<AGSearchColourEffects>)NSClassFromString(@"UIColorEffect");
-    BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
     if (!reduced && [header respondsToSelector:@selector(setBackgroundEffects:)] &&
         [UIBlurEffect respondsToSelector:@selector(_effectWithBlurRadius:scale:)] &&
         [(Class)colour respondsToSelector:@selector(colorEffectSaturate:)] &&
@@ -57,34 +62,51 @@ static void AGApplySearchEffects(UIVisualEffectView *header) {
     IOS18DebugLog(@"Spotlight: fallback search material");
 }
 
+static NSArray *AGGradientColors(CGFloat white) {
+    return @[(id)[UIColor colorWithWhite:white alpha:0].CGColor,
+             (id)[UIColor colorWithWhite:white alpha:0.4].CGColor,
+             (id)[UIColor colorWithWhite:white alpha:0.39].CGColor,
+             (id)[UIColor colorWithWhite:white alpha:0.27].CGColor];
+}
+
 static void AGTransition(UIView *host) {
-    if (CGRectIsEmpty(host.bounds) || UIAccessibilityIsReduceTransparencyEnabled()) return;
+    if (CGRectIsEmpty(host.bounds)) return;
+    BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
+    if (AGNeedsUpdate(host, reduced)) [AGSurfaces addObject:host];
+    if (reduced) return;
+
     BOOL dark = host.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    if (!AGGaussianClass) AGGaussianClass = NSClassFromString(@"SPUIKeyboardGaussianBlurView");
+    if (!AGGradientClass) AGGradientClass = NSClassFromString(@"SPUIKeyboardGradientView");
     for (UIView *child in host.subviews) {
-        if ([child isKindOfClass:NSClassFromString(@"SPUIKeyboardGaussianBlurView")]) {
-            if (AGNeedsUpdate(child, &AGGradientKey)) {
-                @try {
-                    for (id filter in child.layer.filters) {
-                        if ([[filter valueForKey:@"type"] isEqual:@"gaussianBlur"]) {
-                            [filter setValue:@27 forKey:@"inputRadius"];
-                            [child.layer setValue:@0.125 forKey:@"scale"];
-                            IOS18DebugLog(@"Spotlight Gaussian 27 scale 0.125");
-                        }
-                    }
-                } @catch (__unused NSException *exception) {}
-            }
+        if (AGGaussianClass && [child isKindOfClass:AGGaussianClass] && AGNeedsUpdate(child, NO)) {
+            @try {
+                for (id filter in child.layer.filters) {
+                    if (![[filter valueForKey:@"type"] isEqual:@"gaussianBlur"]) continue;
+                    [filter setValue:@27 forKey:@"inputRadius"];
+                    [child.layer setValue:@0.125 forKey:@"scale"];
+                    IOS18DebugLog(@"Spotlight Gaussian 27 scale 0.125");
+                }
+            } @catch (__unused NSException *exception) {}
         }
+        if (!AGGradientClass) continue;
         for (UIView *part in child.subviews) {
-            if (![part isKindOfClass:NSClassFromString(@"SPUIKeyboardGradientView")] ||
-                ![part.layer isKindOfClass:CAGradientLayer.class] || !AGNeedsUpdate(part,&AGGradientKey)) continue;
-            CAGradientLayer *g = (CAGradientLayer *)part.layer;
-            CGFloat white = (dark ? 44.0 : 192.0)/255.0;
-            g.locations = @[@0,@0.1,@0.25,@1];
-            g.colors = @[(id)[UIColor colorWithWhite:white alpha:0].CGColor,
-                         (id)[UIColor colorWithWhite:white alpha:.4].CGColor,
-                         (id)[UIColor colorWithWhite:white alpha:.39].CGColor,
-                         (id)[UIColor colorWithWhite:white alpha:.27].CGColor];
-            if (IOS18FeatOn(IOS18FeatDebugLog)) IOS18DebugLog([NSString stringWithFormat:@"Spotlight gradient %@ dark=%d",NSStringFromCGRect(g.bounds),dark]);
+            if (![part isKindOfClass:AGGradientClass] || ![part.layer isKindOfClass:CAGradientLayer.class] ||
+                !AGNeedsUpdate(part, NO)) continue;
+            static NSArray *locations, *darkColors, *lightColors;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                locations = @[@0, @0.1, @0.25, @1];
+                darkColors = AGGradientColors(44.0 / 255.0);
+                lightColors = AGGradientColors(192.0 / 255.0);
+            });
+            CAGradientLayer *gradient = (CAGradientLayer *)part.layer;
+            gradient.locations = locations;
+            gradient.colors = dark ? darkColors : lightColors;
+            if (IOS18FeatOn(IOS18FeatDebugLog)) {
+                IOS18DebugLog([NSString stringWithFormat:@"Spotlight gradient %@ dark=%d",
+                               NSStringFromCGRect(gradient.bounds), dark]);
+            }
         }
     }
 }
@@ -100,11 +122,14 @@ static void AGStyleHeader(UIVisualEffectView *header);
     AGTransition(host);
     // The header blur may inherit layout from UIKit. Reconcile the sibling
     // order from the keyboard transition too, including on cold launch.
+    if (!AGSearchHeaderClass) AGSearchHeaderClass = NSClassFromString(@"SPUISearchHeader");
+    if (!AGHeaderBlurClass) AGHeaderBlurClass = NSClassFromString(@"SPUIHeaderBlurView");
+    if (!AGSearchHeaderClass || !AGHeaderBlurClass) return;
     for (UIView *sibling in host.superview.subviews) {
-        if (![sibling isKindOfClass:NSClassFromString(@"SPUISearchHeader")]) continue;
+        if (![sibling isKindOfClass:AGSearchHeaderClass]) continue;
         for (UIView *container in sibling.subviews) {
             for (UIView *child in container.subviews) {
-                if ([child isKindOfClass:NSClassFromString(@"SPUIHeaderBlurView")] &&
+                if ([child isKindOfClass:AGHeaderBlurClass] &&
                     [child isKindOfClass:UIVisualEffectView.class]) {
                     AGStyleHeader((UIVisualEffectView *)child);
                     return;
@@ -116,17 +141,17 @@ static void AGStyleHeader(UIVisualEffectView *header);
 %end
 %end
 
-static char AGHeaderStyleKey;
 static void AGKeepFieldVisible(UIVisualEffectView *header) {
     // Compatibility mode places the field in a separate sibling wrapper.
+    if (!AGFieldClass) AGFieldClass = NSClassFromString(@"SPUITextField");
+    if (!AGFieldClass) return;
     UIView *parent = header.superview;
-    NSArray<UIView *> *siblings = parent.subviews;
-    for (UIView *wrapper in siblings) {
-        if (wrapper == header) continue;
+    for (UIView *wrapper in parent.subviews) {
+        // A field above the blur already has the correct stacking order.
+        if (wrapper == header) return;
         for (UIView *child in wrapper.subviews) {
-            if (![child isKindOfClass:NSClassFromString(@"SPUITextField")]) continue;
-            if ([siblings indexOfObjectIdenticalTo:header] > [siblings indexOfObjectIdenticalTo:wrapper])
-                [parent insertSubview:header belowSubview:wrapper];
+            if (![child isKindOfClass:AGFieldClass]) continue;
+            [parent insertSubview:header belowSubview:wrapper];
             return;
         }
     }
@@ -159,8 +184,10 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     // without changing collection layout attributes or cell hit targets.
     if (!AGEnabled() || fabs(content.bounds.size.width - 64) > 1 ||
         fabs(content.bounds.size.height - 78) > 1) return;
+    if (!AGSuggestionIconClass) AGSuggestionIconClass = NSClassFromString(@"SearchUIHomeScreenAppIconView");
+    if (!AGSuggestionIconClass) return;
     for (UIView *icon in content.subviews) {
-        if (![icon isKindOfClass:NSClassFromString(@"SearchUIHomeScreenAppIconView")]) continue;
+        if (![icon isKindOfClass:AGSuggestionIconClass]) continue;
         CATransform3D fit = CATransform3DMakeScale(60.0/64.0,60.0/64.0,1);
         fit.m42 = -12;
         if (!CATransform3DEqualToTransform(icon.layer.sublayerTransform,fit))
@@ -173,14 +200,16 @@ static void AGStyleHeader(UIVisualEffectView *header) {
     if (!IOS18FeatOn(IOS18FeatHomeSearchLibrary) || CGRectIsEmpty(header.bounds)) return;
     UIView *content = header.contentView;
     if (!content) return;
-    if (AGNeedsUpdate(header, &AGHeaderStyleKey) || IOS18ClassifyGlassEffect(header.effect)) {
-        AGApplySearchEffects(header);
+    BOOL reduced = UIAccessibilityIsReduceTransparencyEnabled();
+    if (AGNeedsUpdate(header, reduced) || IOS18ClassifyGlassEffect(header.effect)) {
+        [AGSurfaces addObject:header];
+        AGApplySearchEffects(header, reduced);
     }
     IOS18SetContinuousCornerRadius(header, 16.0);
     IOS18SetContinuousCornerRadius(content, 16.0);
     if (content.layer.borderWidth) content.layer.borderWidth = 0;
     if (!header.clipsToBounds) header.clipsToBounds = YES;
-    if (!UIAccessibilityIsReduceTransparencyEnabled()) {
+    if (!reduced) {
         BOOL dark = header.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
         static UIColor *lightTint, *darkTint;
         static dispatch_once_t once;
@@ -227,13 +256,7 @@ void IOS18InitSpotlightSearch(void) {
                     if (!AGEnabled()) return;
                     ++AGEpoch;
                     for (UIView *surface in AGSurfaces.allObjects) {
-                        if (!surface.window) continue;
-                        UIView *target = surface;
-                        if ([surface isKindOfClass:NSClassFromString(@"SPUIKeyboardGradientView")])
-                            target = surface.superview.superview;
-                        else if ([surface isKindOfClass:NSClassFromString(@"SPUIKeyboardGaussianBlurView")])
-                            target = surface.superview;
-                        [target setNeedsLayout];
+                        if (surface.window) [surface setNeedsLayout];
                     }
                 }];
         }
@@ -245,9 +268,9 @@ void IOS18InitSpotlightSearch(void) {
         if ([UIScreen instancesRespondToSelector:NSSelectorFromString(@"_nativePointsPerMillimeter")]) {
             %init(AGSpotlightMetrics);
         }
-        Class header = NSClassFromString(@"SPUIHeaderBlurView");
-        if ([header isSubclassOfClass:UIVisualEffectView.class]) {
-            %init(AGSpotlightSearch, SPUIHeaderBlurView=header);
+        AGHeaderBlurClass = NSClassFromString(@"SPUIHeaderBlurView");
+        if ([AGHeaderBlurClass isSubclassOfClass:UIVisualEffectView.class]) {
+            %init(AGSpotlightSearch, SPUIHeaderBlurView=AGHeaderBlurClass);
         }
     });
 }
