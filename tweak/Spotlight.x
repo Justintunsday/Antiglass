@@ -1,4 +1,17 @@
 #import "Common.h"
+static char AGGradientKey;
+static NSUInteger AGEpoch = 1;
+static NSHashTable<UIView *> *AGSurfaces;
+static BOOL AGEnabled(void) { return IOS18FeatOn(IOS18FeatHomeSearchLibrary); }
+static BOOL AGNeedsUpdate(UIView *view, const void *key) {
+    NSUInteger stamp = (AGEpoch << 4) | (view.traitCollection.userInterfaceStyle << 1)
+        | UIAccessibilityIsReduceTransparencyEnabled();
+    if ([objc_getAssociatedObject(view,key) unsignedIntegerValue] == stamp) return NO;
+    [AGSurfaces addObject:view];
+    objc_setAssociatedObject(view,key,@(stamp),OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+
 
 @interface UIBlurEffect (AGSearchBlur)
 + (instancetype)_effectWithBlurRadius:(CGFloat)radius scale:(CGFloat)scale;
@@ -44,17 +57,123 @@ static void AGApplySearchEffects(UIVisualEffectView *header) {
     IOS18DebugLog(@"Spotlight: fallback search material");
 }
 
-static char AGHeaderStyleKey, AGClipKey;
-%group AGSpotlightSearch
-%hook SPUIHeaderBlurView
+static void AGTransition(UIView *host) {
+    if (CGRectIsEmpty(host.bounds) || UIAccessibilityIsReduceTransparencyEnabled()) return;
+    BOOL dark = host.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    for (UIView *child in host.subviews) {
+        if ([child isKindOfClass:NSClassFromString(@"SPUIKeyboardGaussianBlurView")]) {
+            if (AGNeedsUpdate(child, &AGGradientKey)) {
+                @try {
+                    for (id filter in child.layer.filters) {
+                        if ([[filter valueForKey:@"type"] isEqual:@"gaussianBlur"]) {
+                            [filter setValue:@27 forKey:@"inputRadius"];
+                            [child.layer setValue:@0.125 forKey:@"scale"];
+                            IOS18DebugLog(@"Spotlight Gaussian 27 scale 0.125");
+                        }
+                    }
+                } @catch (__unused NSException *exception) {}
+            }
+        }
+        for (UIView *part in child.subviews) {
+            if (![part isKindOfClass:NSClassFromString(@"SPUIKeyboardGradientView")] ||
+                ![part.layer isKindOfClass:CAGradientLayer.class] || !AGNeedsUpdate(part,&AGGradientKey)) continue;
+            CAGradientLayer *g = (CAGradientLayer *)part.layer;
+            CGFloat white = (dark ? 44.0 : 192.0)/255.0;
+            g.locations = @[@0,@0.1,@0.25,@1];
+            g.colors = @[(id)[UIColor colorWithWhite:white alpha:0].CGColor,
+                         (id)[UIColor colorWithWhite:white alpha:.4].CGColor,
+                         (id)[UIColor colorWithWhite:white alpha:.39].CGColor,
+                         (id)[UIColor colorWithWhite:white alpha:.27].CGColor];
+            if (IOS18FeatOn(IOS18FeatDebugLog)) IOS18DebugLog([NSString stringWithFormat:@"Spotlight gradient %@ dark=%d",NSStringFromCGRect(g.bounds),dark]);
+        }
+    }
+}
+
+static void AGStyleHeader(UIVisualEffectView *header);
+
+%group AGTransitionGroup
+%hook SPUIDynamicKeyboardVisualEffectView
 - (void)layoutSubviews {
     %orig;
-    UIVisualEffectView *header = (UIVisualEffectView *)self;
+    if (!AGEnabled()) return;
+    UIView *host = (UIView *)self;
+    AGTransition(host);
+    // The header blur may inherit layout from UIKit. Reconcile the sibling
+    // order from the keyboard transition too, including on cold launch.
+    for (UIView *sibling in host.superview.subviews) {
+        if (![sibling isKindOfClass:NSClassFromString(@"SPUISearchHeader")]) continue;
+        for (UIView *container in sibling.subviews) {
+            for (UIView *child in container.subviews) {
+                if ([child isKindOfClass:NSClassFromString(@"SPUIHeaderBlurView")] &&
+                    [child isKindOfClass:UIVisualEffectView.class]) {
+                    AGStyleHeader((UIVisualEffectView *)child);
+                    return;
+                }
+            }
+        }
+    }
+}
+%end
+%end
+
+static char AGHeaderStyleKey;
+static void AGKeepFieldVisible(UIVisualEffectView *header) {
+    // Compatibility mode places the field in a separate sibling wrapper.
+    UIView *parent = header.superview;
+    NSArray<UIView *> *siblings = parent.subviews;
+    for (UIView *wrapper in siblings) {
+        if (wrapper == header) continue;
+        for (UIView *child in wrapper.subviews) {
+            if (![child isKindOfClass:NSClassFromString(@"SPUITextField")]) continue;
+            if ([siblings indexOfObjectIdenticalTo:header] > [siblings indexOfObjectIdenticalTo:wrapper])
+                [parent insertSubview:header belowSubview:wrapper];
+            return;
+        }
+    }
+}
+
+// On the 393x852 vPhone the reported points/mm is ~0.984. UIKit builds
+// an 11 pt dock button and subtracts 12.49 pt for its tap action region.
+// Normalize the invalid metric so UIKit lays out and tracks both keys.
+%group AGSpotlightMetrics
+%hook UIScreen
+- (CGFloat)_nativePointsPerMillimeter {
+    CGFloat value = %orig;
+    UIScreen *screen = (UIScreen *)self;
+    if (value < 2 && AGEnabled() && screen.nativeScale == 3 &&
+        CGSizeEqualToSize(screen.nativeBounds.size, CGSizeMake(1179,2556))) {
+        return 460.0 / (3.0 * 25.4);
+    }
+    return value;
+}
+%end
+%end
+%group AGSpotlightSuggestions
+%hook SearchUIMultiResultAppCollectionCell
+- (void)layoutSubviews {
+    %orig;
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    UIView *content = cell.contentView;
+    // 23G90 compatibility cells start 16 pt into a 94 pt row. The 64 pt
+    // image and its label occupy 87 pt. Center the artwork in that row
+    // without changing collection layout attributes or cell hit targets.
+    if (!AGEnabled() || fabs(content.bounds.size.width - 64) > 1 ||
+        fabs(content.bounds.size.height - 78) > 1) return;
+    for (UIView *icon in content.subviews) {
+        if (![icon isKindOfClass:NSClassFromString(@"SearchUIHomeScreenAppIconView")]) continue;
+        CATransform3D fit = CATransform3DMakeScale(60.0/64.0,60.0/64.0,1);
+        fit.m42 = -12;
+        if (!CATransform3DEqualToTransform(icon.layer.sublayerTransform,fit))
+            icon.layer.sublayerTransform = fit;
+    }
+}
+%end
+%end
+static void AGStyleHeader(UIVisualEffectView *header) {
     if (!IOS18FeatOn(IOS18FeatHomeSearchLibrary) || CGRectIsEmpty(header.bounds)) return;
     UIView *content = header.contentView;
     if (!content) return;
-    if (!objc_getAssociatedObject(header, &AGHeaderStyleKey)) {
-        objc_setAssociatedObject(header, &AGHeaderStyleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (AGNeedsUpdate(header, &AGHeaderStyleKey) || IOS18ClassifyGlassEffect(header.effect)) {
         AGApplySearchEffects(header);
     }
     IOS18SetContinuousCornerRadius(header, 16.0);
@@ -72,30 +191,52 @@ static char AGHeaderStyleKey, AGClipKey;
         UIColor *tint = dark ? darkTint : lightTint;
         if (![content.backgroundColor isEqual:tint]) content.backgroundColor = tint;
     }
-    // 23G90 still composites a specular stroke. Clip only the perimeter,
-    // leaving the 48 pt input frame and keyboard hit targets unchanged.
-    CALayer *clip = objc_getAssociatedObject(header, &AGClipKey);
-    if (!clip) {
-        clip = [CALayer layer];
-        clip.backgroundColor = UIColor.blackColor.CGColor;
-        clip.cornerCurve = kCACornerCurveContinuous;
-        clip.cornerRadius = 16.0;
-        objc_setAssociatedObject(header, &AGClipKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    CGRect inner = CGRectInset(header.bounds, 1.25, 1.25);
-    if (header.layer.mask != clip || !CGRectEqualToRect(clip.frame, inner)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        clip.frame = inner;
-        header.layer.mask = clip;
-        [CATransaction commit];
-    }
+    AGKeepFieldVisible(header);
+}
+
+%group AGSpotlightSearch
+%hook SPUIHeaderBlurView
+- (void)layoutSubviews {
+    %orig;
+    AGStyleHeader((UIVisualEffectView *)self);
 }
 %end
 %end
 
 void IOS18InitSpotlightSearch(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (IOS18FeatOn(IOS18FeatDebugLog)) IOS18DebugLog([NSString stringWithFormat:@"Spotlight compatibility=%d",
+             [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIDesignRequiresCompatibility"] boolValue]]);
+        AGSurfaces = [NSHashTable weakObjectsHashTable];
+        Class transition = NSClassFromString(@"SPUIDynamicKeyboardVisualEffectView");
+        if ([transition isSubclassOfClass:UIView.class]) {
+            %init(AGTransitionGroup, SPUIDynamicKeyboardVisualEffectView=transition);
+        }
+        for (NSString *name in @[UIKeyboardWillChangeFrameNotification, UIKeyboardDidChangeFrameNotification,
+                                 UIAccessibilityReduceTransparencyStatusDidChangeNotification]) {
+            [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note) {
+                    if (!AGEnabled()) return;
+                    ++AGEpoch;
+                    for (UIView *surface in AGSurfaces.allObjects) {
+                        if (!surface.window) continue;
+                        UIView *target = surface;
+                        if ([surface isKindOfClass:NSClassFromString(@"SPUIKeyboardGradientView")])
+                            target = surface.superview.superview;
+                        else if ([surface isKindOfClass:NSClassFromString(@"SPUIKeyboardGaussianBlurView")])
+                            target = surface.superview;
+                        [target setNeedsLayout];
+                    }
+                }];
+        }
+
+        Class suggestion = NSClassFromString(@"SearchUIMultiResultAppCollectionCell");
+        if ([suggestion isSubclassOfClass:UICollectionViewCell.class]) {
+            %init(AGSpotlightSuggestions, SearchUIMultiResultAppCollectionCell=suggestion);
+        }
+        if ([UIScreen instancesRespondToSelector:NSSelectorFromString(@"_nativePointsPerMillimeter")]) {
+            %init(AGSpotlightMetrics);
+        }
         Class header = NSClassFromString(@"SPUIHeaderBlurView");
         if ([header isSubclassOfClass:UIVisualEffectView.class]) {
             %init(AGSpotlightSearch, SPUIHeaderBlurView=header);

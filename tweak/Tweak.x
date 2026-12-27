@@ -632,11 +632,11 @@ extern void AGInstallGlassSettings(void);
             return;
         }
 
-        // Keep SpringBoard, PosterBoard, Poster extensions, iconservicesagent, and Spotlight
-        // out of UIDesignRequiresCompatibility so live Gaussian blur, PosterBoard editor layout,
-        // and Spotlight SearchUI pill/suggestions layout stay intact.
-        kSkipCompatDesign = kIsSystemShellProcess || kIsSpotlightProcess || kIsPosterProcess ||
-                            (kIOS18ProcKind == IOS18ProcIconServicesAgent);
+        // Let UIKit build its legacy keyboard for Spotlight. Leave feature
+        // flags and Solarium alone here so only the compatibility key changes.
+        BOOL searchCompat = kIsSpotlightProcess && (initialMask & IOS18FeatHomeSearchLibrary);
+        kSkipCompatDesign = kIsSystemShellProcess || (kIsSpotlightProcess && !searchCompat) ||
+                            kIsPosterProcess || (kIOS18ProcKind == IOS18ProcIconServicesAgent);
 
         if (!kIsSpotlightProcess) {
             BOOL needFF = (initialMask & IOS18FeatGlobalCompat) != 0 ||
@@ -664,7 +664,7 @@ extern void AGInstallGlassSettings(void);
             MSHookFunction((void *)CFBundleGetInfoDictionary,
                            (void *)hook_CFBundleGetInfoDictionary,
                            (void **)&orig_CFBundleGetInfoDictionary);
-            void *solSym = dlsym(RTLD_DEFAULT, "_UISolariumEnabled");
+            void *solSym = kIsSpotlightProcess ? NULL : dlsym(RTLD_DEFAULT, "_UISolariumEnabled");
             if (solSym) {
                 MSHookFunction(solSym,
                                (void *)hook_UISolariumEnabled,
