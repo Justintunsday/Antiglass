@@ -194,6 +194,21 @@ static void IOS18DescribeCCView(UIView *view, NSUInteger depth, NSMutableString 
     [output appendFormat:@"%*s%@ %@ radius=%.1f glass=%d alpha=%.2f\n",
             (int)depth, "", NSStringFromClass(view.class), NSStringFromCGRect(rect),
             view.layer.cornerRadius, glass, view.alpha];
+    Class materialClass = IOS18CCMTMaterialClass();
+    BOOL material = materialClass && [view isKindOfClass:materialClass];
+    if (material && [view respondsToSelector:@selector(recipe)] && [view respondsToSelector:@selector(recipeName)]) {
+        MTMaterialView *background = (MTMaterialView *)view;
+        [output appendFormat:@"  recipe=%lld %@\n", background.recipe, background.recipeName];
+    }
+    NSString *name = NSStringFromClass(view.class);
+    if (material || [name containsString:@"MediaControlsModule"] || [name containsString:@"AccessoryButton"]) {
+        for (CALayer *layer in view.layer.sublayers) {
+            [output appendFormat:@"  layer=%@ delegate=%@ frame=%@ background=%@\n",
+                    NSStringFromClass(layer.class), NSStringFromClass([layer.delegate class]),
+                    NSStringFromCGRect(layer.frame),
+                    layer.backgroundColor ? [UIColor colorWithCGColor:layer.backgroundColor] : nil];
+        }
+    }
     for (UIView *child in view.subviews) IOS18DescribeCCView(child, depth + 1, output);
 }
 
