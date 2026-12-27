@@ -114,30 +114,36 @@ static void AGKeepFieldVisible(UIVisualEffectView *header) {
     }
 }
 
-static __weak UIView *AGEmojiButton;
+static BOOL AGEmojiContains(UIView *button, CGPoint p) {
+    if (!AGEnabled() || button.hidden || !button.userInteractionEnabled ||
+        button.bounds.size.width >= 24 || button.center.x > 60 ||
+        button.superview.bounds.size.width < 300) return NO;
+    // The compatibility button is 11 pt tall and draws its glyph 15 pt above center.
+    return fabs(p.x - CGRectGetMidX(button.bounds)) <= 22 &&
+           fabs(p.y - CGRectGetMidY(button.bounds) + 15) <= 22;
+}
+
 %group AGSpotlightInput
-%hook UIWindow
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = %orig;
-    UIView *button = AGEmojiButton;
-    if (!button || !AGEnabled() || button.window != (UIWindow *)self || !event) return hit;
-    CGPoint p = [button convertPoint:point fromView:(UIWindow *)self];
-    if (fabs(p.x - CGRectGetMidX(button.bounds)) > 23 ||
-        fabs(p.y - CGRectGetMidY(button.bounds)) > 23) return hit;
-    if (kIOS18DebugLog) IOS18DebugLog([NSString stringWithFormat:@"AGDock hit %@ button %@ enabled %d",
-        NSStringFromClass(hit.class),NSStringFromCGRect(button.bounds),button.userInteractionEnabled]);
-    if ([hit isDescendantOfView:button]) return hit;
-    for (UIView *v = button; v; v = v.superview) {
-        if (v.hidden || v.alpha < .01 || !v.userInteractionEnabled) return hit;
-        if (hit == v && v != (UIWindow *)self)
-            return [button hitTest:p withEvent:event] ?: hit;
-    }
-    return hit;
+%hook UIKeyboardDockItemButton
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event {
+    if (AGEmojiContains((UIView *)self,p)) return YES;
+    return %orig;
 }
 %end
 %end
+
 %group AGSpotlightDock
 %hook UIKeyboardDockView
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)event {
+    UIView *dock = (UIView *)self;
+    UIView *hit = %orig;
+    if (hit != dock) return hit;
+    for (UIView *button in dock.subviews) {
+        if (![button isKindOfClass:NSClassFromString(@"UIKeyboardDockItemButton")]) continue;
+        if (AGEmojiContains(button,[button convertPoint:p fromView:dock])) return button;
+    }
+    return hit;
+}
 - (void)layoutSubviews {
     %orig;
     UIView *dock = (UIView *)self;
@@ -146,12 +152,6 @@ static __weak UIView *AGEmojiButton;
     for (UIView *button in dock.subviews) {
         if (![button isKindOfClass:NSClassFromString(@"UIKeyboardDockItemButton")]) continue;
         CGPoint p = button.center;
-        if (p.x < width/2) AGEmojiButton = button;
-        if (kIOS18DebugLog && dock.window && p.x < width/2)
-            IOS18DebugLog([NSString stringWithFormat:@"AGDock %@ %@ %@ %@ %@",
-                NSStringFromClass(dock.window.class), NSStringFromClass(dock.superview.class),
-                NSStringFromCGRect(dock.frame), NSStringFromCGRect(button.frame),
-                NSStringFromClass([button isKindOfClass:UIControl.class] ? [((UIControl *)button).allTargets.anyObject class] : Nil)]);
         if (p.x < 24 || p.x > width - 24)
             button.center = CGPointMake(p.x < width/2 ? 40 : width - 40, p.y);
     }
@@ -239,7 +239,10 @@ void IOS18InitSpotlightSearch(void) {
         }
         Class dock = NSClassFromString(@"UIKeyboardDockView");
         if ([dock isSubclassOfClass:UIView.class]) {
-            %init(AGSpotlightInput);
+            Class item = NSClassFromString(@"UIKeyboardDockItemButton");
+            if ([item isSubclassOfClass:UIView.class]) {
+                %init(AGSpotlightInput, UIKeyboardDockItemButton=item);
+            }
             %init(AGSpotlightDock, UIKeyboardDockView=dock);
         }
         Class header = NSClassFromString(@"SPUIHeaderBlurView");
