@@ -7,7 +7,11 @@
 //   - Structured English logging format & bounded log file rotation
 //   - Adaptive cross-process cache budgets across RAM tiers, roles, Low Power Mode, thermal & memory pressure
 
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>

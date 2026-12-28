@@ -38,12 +38,15 @@ static inline bool AGIsValidPNGMagic(const uint8_t *buf, size_t len) {
 }
 
 static inline void AGStatMtime(const struct stat *st, int64_t *outSec, int64_t *outNsec) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && (!defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE))
     *outSec = (int64_t)st->st_mtimespec.tv_sec;
     *outNsec = (int64_t)st->st_mtimespec.tv_nsec;
-#else
+#elif !defined(__APPLE__)
     *outSec = (int64_t)st->st_mtim.tv_sec;
     *outNsec = (int64_t)st->st_mtim.tv_nsec;
+#else
+    *outSec = (int64_t)st->st_mtime;
+    *outNsec = 0;
 #endif
 }
 
