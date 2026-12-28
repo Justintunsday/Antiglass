@@ -11,8 +11,11 @@
 #import <notify.h>
 #import <sys/stat.h>
 #import "../Prefs.h"
+#import "../SettingsLocalization.h"
 
 @interface PSSpecifier : NSObject
+@property(nonatomic, copy) NSString *name;
+- (void)setProperty:(id)property forKey:(NSString *)key;
 - (id)propertyForKey:(NSString *)key;
 @end
 
@@ -27,6 +30,13 @@
 
 @interface AntiglassRootListController : PSListController
 @end
+
+static NSData *AGChineseStringsData(void) {
+    NSBundle *bundle = [NSBundle bundleForClass:AntiglassRootListController.class];
+    NSURL *url = [bundle URLForResource:@"Antiglass" withExtension:@"strings"
+                          subdirectory:nil localization:@"zh-Hans"];
+    return url ? [NSData dataWithContentsOfURL:url] : nil;
+}
 
 @implementation AntiglassRootListController {
     NSMutableDictionary<NSString *, id> *_prefs;
@@ -60,6 +70,13 @@
     if (!_specifiers) {
         _prefs = [self _loadPrefsDict];
         _specifiers = [self loadSpecifiersFromPlistName:@"Root" target:self];
+        if (AGSettingsTable()) {
+            for (PSSpecifier *specifier in _specifiers) {
+                if (specifier.name.length) specifier.name = AGText(specifier.name);
+                NSString *footer = [specifier propertyForKey:@"footerText"];
+                if (footer.length) [specifier setProperty:AGText(footer) forKey:@"footerText"];
+            }
+        }
     }
     return _specifiers;
 }
@@ -67,7 +84,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"注销"
+        [[UIBarButtonItem alloc] initWithTitle:AGText(@"Respring")
                                          style:UIBarButtonItemStylePlain
                                         target:self
                                         action:@selector(confirmRespring)];
@@ -97,11 +114,11 @@
 }
 
 - (void)confirmRespring {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"注销主屏幕（Respring）"
-                                                                message:@"将应用当前 antiglass 设置并重启主屏幕。"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AGText(@"Respring?")
+                                                                message:AGText(@"This will apply your antiglass settings and restart SpringBoard.")
                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"立即注销"
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"Respring Now")
                                            style:UIAlertActionStyleDestructive
                                          handler:^(__unused UIAlertAction *action) {
         IOS18ApplyAndRespring(NSEC_PER_SEC / 4);
@@ -115,20 +132,20 @@
 
 - (void)purgeIconCaches {
     IOS18RefreshIconCaches();
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"已发送图标缓存刷新"
-                                                                message:@"已通知 iconservicesagent 与主屏幕重建图标缓存。如部分界面仍显示旧缓存，可点击「应用更改并注销主屏幕」。"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AGText(@"Icon Cache Refresh Requested")
+                                                                message:AGText(@"The icon service and SpringBoard have been asked to rebuild the icon cache. If you still see old icons, tap “Apply Changes and Respring”.")
                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)resetAllDefaults {
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"恢复全部默认设置？"
-                                                                message:@"所有还原开关将恢复为默认开启，高级/诊断开关恢复为关闭。"
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AGText(@"Reset All Settings?")
+                                                                message:AGText(@"This will turn on all restoration options and turn off advanced options and diagnostics.")
                                                          preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"恢复默认"
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"Reset to Defaults")
                                            style:UIAlertActionStyleDestructive
                                          handler:^(__unused UIAlertAction *action) {
         __strong typeof(weakSelf) s = weakSelf;
@@ -141,11 +158,11 @@
         unlink(kIOS18PrefsMirrorPath.fileSystemRepresentation);
         IOS18PostPrefsChange(previous, s->_prefs);
         [s reloadSpecifiers];
-        UIAlertController *done = [UIAlertController alertControllerWithTitle:@"已恢复默认设置"
-                                                                      message:@"是否立即注销主屏幕使所有默认项生效？"
+        UIAlertController *done = [UIAlertController alertControllerWithTitle:AGText(@"Defaults Restored")
+                                                                      message:AGText(@"Restart SpringBoard now to apply all default settings?")
                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [done addAction:[UIAlertAction actionWithTitle:@"稍后" style:UIAlertActionStyleCancel handler:nil]];
-        [done addAction:[UIAlertAction actionWithTitle:@"立即注销"
+        [done addAction:[UIAlertAction actionWithTitle:AGText(@"Later") style:UIAlertActionStyleCancel handler:nil]];
+        [done addAction:[UIAlertAction actionWithTitle:AGText(@"Respring Now")
                                                  style:UIAlertActionStyleDefault
                                                handler:^(__unused UIAlertAction *a2) {
             IOS18ApplyAndRespring(NSEC_PER_SEC / 4);

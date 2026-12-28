@@ -32,3 +32,4 @@ after-stage::
 # Keep the native panel in sync with PreferenceLoader without reading jailbreak paths at runtime.
 before-all::
 	xxd -i -n AGSchema prefs/Resources/Root.plist > AGSchema.inc
+	xxd -i -n AGChinese prefs/Resources/zh-Hans.lproj/Antiglass.strings >> AGSchema.inc

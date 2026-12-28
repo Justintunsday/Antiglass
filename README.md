@@ -10,10 +10,12 @@ Clean-room architecture specifications, analysis tools, and a working **RootHide
 
 This beta reduces temporary icon buffers, avoids rebuilding the icon cache for unrelated settings, and limits repeated layout work. It also updates Spotlight keyboard transitions, field layering and suggestion rows. See the [regression checks](tweak/README.md#性能回归检查) and the [icon pipeline design](docs/alpha2-icon-and-symbol-pipeline.md).
 
+Builds from `main` (`1:0.1.1~beta1+lang1`) add English to the Liquid Glass and PreferenceLoader panels. Both follow the first preferred language in Settings. Chinese uses Simplified Chinese, and all other languages use English. Diagnostic logs are always in English and are off by default. The published Beta 1 packages still have the original Chinese interface.
+
 Open **Settings → Display & Brightness → Liquid Glass → AntiGlass** for the master switch and individual controls. Save your work before applying changes, which restarts SpringBoard. The test VM has a known dictionary lookup crash during Spotlight searches, also reproduced before the field update. This release has no new on-device validation or battery measurements.
 
 - **Default branch**: `main`
-- **Tweak package**: `com.ios18spec.classicui` **`1:0.1.1~beta1`** ([tweak/control](tweak/control)) — dual builds for **RootHide (`iphoneos-arm64e`)** and **Rootless (`iphoneos-arm64`)**
+- **Tweak package**: `com.ios18spec.classicui` **`1:0.1.1~beta1+lang1`** on `main` ([tweak/control](tweak/control)) — dual builds for **RootHide (`iphoneos-arm64e`)** and **Rootless (`iphoneos-arm64`)**
 - **Target environment**: iOS 26.6.2 (`23G90`) `arm64e` on `vPhone` (`393×852 pt` @ `3×`)
 - **Reference baseline**: iOS 18.5 (`22F76`)
 - **CI build verification**: GitHub Actions (`macos-15`, with an optional Intel runner) builds and verifies both RootHide (`arm64e` Mach-O CPU subtype **`0x80000002`**) and Rootless (`arm64`) `.deb` packages, verifying zero `UIKit` / `libsubstrate` / `libellekit` linkage on `IOS18ClassicIcons.dylib`

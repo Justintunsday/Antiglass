@@ -9,6 +9,8 @@ on:
       - 'tools/test_icon_bevel.c'
       - 'tools/test_icon_prefs.m'
       - 'tools/test_icon_cache.m'
+      - 'tools/test_settings_localization.m'
+      - 'tools/test_settings_localization.py'
       - '.github/workflows/build-tweak.yml'
   workflow_dispatch:
     inputs:
@@ -49,6 +51,12 @@ jobs:
         run: |
           clang -fobjc-arc -fblocks -framework Foundation tools/test_icon_prefs.m -o "$RUNNER_TEMP/test-icon-prefs"
           "$RUNNER_TEMP/test-icon-prefs"
+
+      - name: Verify English diagnostics and settings translations
+        run: |
+          python3 tools/test_settings_localization.py
+          clang -fobjc-arc -fblocks -framework Foundation tools/test_settings_localization.m -o "$RUNNER_TEMP/test-settings"
+          "$RUNNER_TEMP/test-settings"
 
       - name: Install prebuilt ldid (no slow Homebrew source builds)
         run: |
@@ -138,6 +146,9 @@ jobs:
               find "$RUNNER_TEMP/data-$tag" -maxdepth 6
               exit 1
             fi
+            for resource in Root.plist zh-Hans.lproj/Antiglass.strings; do
+              plutil -lint "$(dirname "$prefbin")/$resource"
+            done
             lipo -info "$prefbin"
             lipo "$prefbin" -verify_arch arm64 arm64e
             lipo "$prefbin" -thin arm64e -output "$RUNNER_TEMP/$tag-AntiglassPrefs.arm64e"

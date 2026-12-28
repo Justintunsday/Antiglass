@@ -69,7 +69,7 @@ static inline BOOL IOS18ISFeatOn(uint32_t feat) {
 static NSString *const kIOS18IconsCacheDir =
     @"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache";
 static NSString *const kIOS18CacheStampFile = @".antiglass-stamp";
-static NSString *const kIOS18PackageVersion = @"1:0.1.1~beta1";
+static NSString *const kIOS18PackageVersion = @"1:0.1.1~beta1+lang1";
 static NSString *const kIOS18SandboxIconsDir = @"/private/var/tmp/ios18spec-icons";
 static const char *const kIOS18AgentActiveNotify = "com.ios18spec.classicui.agentActive";
 
@@ -427,7 +427,7 @@ static CGImageRef IOS18CreateDebeveledCGImageIfNeeded(CGImageRef src, CGSize tar
     CGContextRelease(ctx);
 
     if (outImg && IOS18ISFeatOn(IOS18FeatDebugLog)) {
-        IOS18ISLog([NSString stringWithFormat:@"debeveled static Icon Composer bitmap %zux%zu->%zux%zu (std=%d white=%d tl=%.1f br=%.1f tr=%.1f bl=%.1f)",
+        IOS18ISLog([NSString stringWithFormat:@"Removed bevel from static Icon Composer bitmap %zux%zu -> %zux%zu (standard=%d white=%d topLeft=%.1f bottomRight=%.1f topRight=%.1f bottomLeft=%.1f)",
                     srcW, srcH, N, N, (int)sigStd, (int)sigWhite, tlHi, brHi, trHi, blHi]);
     }
     return outImg;
@@ -749,14 +749,16 @@ static id IOS18GenerateLocalImageForIcon(id icon, id descriptor) {
 
     if (!img) {
         if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
-            IOS18ISLog([NSString stringWithFormat:@"localGen NIL icon=%@ desc=%@", icon, descriptor]);
+            IOS18ISLog([NSString stringWithFormat:@"Local icon rendering returned no image (icon=%@, descriptor=%@)",
+                        NSStringFromClass([icon class]), NSStringFromClass([descriptor class])]);
         }
         return nil;
     }
     id<IOS18IFImageInit> ifImg = (id<IOS18IFImageInit>)img;
     if ([ifImg respondsToSelector:@selector(placeholder)] && [ifImg placeholder]) {
         if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
-            IOS18ISLog([NSString stringWithFormat:@"localGen PLACEHOLDER icon=%@ desc=%@", icon, descriptor]);
+            IOS18ISLog([NSString stringWithFormat:@"Local icon rendering returned a placeholder (icon=%@, descriptor=%@)",
+                        NSStringFromClass([icon class]), NSStringFromClass([descriptor class])]);
         }
         return nil;
     }
@@ -764,14 +766,15 @@ static id IOS18GenerateLocalImageForIcon(id icon, id descriptor) {
     CGImageRef cg = hasCGImage ? [ifImg CGImage] : NULL;
     if (hasCGImage && !cg) {
         if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
-            IOS18ISLog([NSString stringWithFormat:@"localGen NULL_CG icon=%@ desc=%@", icon, descriptor]);
+            IOS18ISLog([NSString stringWithFormat:@"Local icon rendering returned an image without a CGImage (icon=%@, descriptor=%@)",
+                        NSStringFromClass([icon class]), NSStringFromClass([descriptor class])]);
         }
         return nil;
     }
 
     if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
-        IOS18ISLog([NSString stringWithFormat:@"localGen OK icon=%@ size=%zux%zu",
-                    icon, cg ? CGImageGetWidth(cg) : 0, cg ? CGImageGetHeight(cg) : 0]);
+        IOS18ISLog([NSString stringWithFormat:@"Rendered local icon (icon=%@, size=%zux%zu)",
+                    NSStringFromClass([icon class]), cg ? CGImageGetWidth(cg) : 0, cg ? CGImageGetHeight(cg) : 0]);
     }
 
     NSUInteger cost = IOS18ImageCost(cg);
@@ -1608,7 +1611,7 @@ static void IOS18ClassicIconsInit(void) {
 
         if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             if (kIsIconServicesAgent && IOS18ISFeatOn(IOS18FeatDebugLog)) {
-                IOS18ISLog(@"v0.1.1 icon pipeline disabled via prefs/flag in iconservicesagent");
+                IOS18ISLog(@"v0.1.1 icon pipeline disabled in iconservicesagent by settings or a flag file");
             }
             return;
         }
@@ -1631,7 +1634,7 @@ static void IOS18ClassicIconsInit(void) {
              [kISProcessName isEqualToString:@"Spotlight"] ||
              [kISProcessName isEqualToString:@"SharingViewService"])) {
             IOS18ISLog([NSString stringWithFormat:
-                @"v0.1.1 active (agent=%d, agentActive=%d, mask=0x%06x, IS=%d, IF=%d, CUI=%d, icons=%@)",
+                @"v0.1.1 active (agent=%d, agentActive=%d, mask=0x%06x, IconServices=%d, IconFoundation=%d, CoreUI=%d, icons=%@)",
                 (int)kIsIconServicesAgent,
                 (int)IOS18IsIconServicesAgentActive(),
                 IOS18ISFeatureMask(),

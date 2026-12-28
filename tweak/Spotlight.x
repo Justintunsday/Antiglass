@@ -48,7 +48,7 @@ static void AGApplySearchEffects(UIVisualEffectView *header, BOOL reduced) {
             id curve = [colour colorEffectLuminanceCurveMap:@[@0.3, @0.5, @1, @0.77] blendingAmount:0.5];
             if (blur && saturation && brightness && curve) {
                 [header setBackgroundEffects:@[blur, saturation, brightness, curve]];
-                IOS18DebugLog(@"Spotlight: 22F76 bottom field effects installed");
+                IOS18DebugLog(@"Installed Spotlight bottom search field effects for build 22F76");
                 return;
             }
         } @catch (__unused NSException *exception) {}
@@ -59,7 +59,7 @@ static void AGApplySearchEffects(UIVisualEffectView *header, BOOL reduced) {
     } else {
         header.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
     }
-    IOS18DebugLog(@"Spotlight: fallback search material");
+    IOS18DebugLog(@"Using the fallback Spotlight search field material");
 }
 
 static NSArray *AGGradientColors(CGFloat white) {
@@ -85,7 +85,7 @@ static void AGTransition(UIView *host) {
                     if (![[filter valueForKey:@"type"] isEqual:@"gaussianBlur"]) continue;
                     [filter setValue:@27 forKey:@"inputRadius"];
                     [child.layer setValue:@0.125 forKey:@"scale"];
-                    IOS18DebugLog(@"Spotlight Gaussian 27 scale 0.125");
+                    IOS18DebugLog(@"Applied Spotlight Gaussian blur (radius=27, scale=0.125)");
                 }
             } @catch (__unused NSException *exception) {}
         }
@@ -240,7 +240,7 @@ void IOS18InitSpotlightSearch(void) {
         // Keep the compatibility-only experiment available to developers
         // without disabling normal Spotlight styling in release packages.
         if (IOS18PrefsFlagFileExists("spotlightcompat")) {
-            IOS18DebugLog(@"Spotlight: compatibility-only test, skipping custom surfaces");
+            IOS18DebugLog(@"Skipping custom Spotlight surfaces for the compatibility-only test");
             return;
         }
 #endif

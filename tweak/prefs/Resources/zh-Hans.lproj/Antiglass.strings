@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Master Switch</key>
+	<string>总开关</string>
+	<key>Turn off antiglass and respring to restore the iOS 26 interface and icons. Most system and icon changes take effect after you tap “Apply Changes and Respring” below.</key>
+	<string>关闭总开关并注销主屏幕后，全系统将恢复原生 iOS 26 界面与图标。修改大部分系统外壳或图标选项后请点击底部「应用更改并注销主屏幕」生效。</string>
+	<key>Enable antiglass</key>
+	<string>启用 antiglass</string>
+	<key>Liquid Glass and Materials</key>
+	<string>全局去玻璃与系统材质</string>
+	<key>Classic App Mode removes Liquid Glass in apps. Spotlight uses UIKit compatibility mode only when both Classic App Mode and the Spotlight option are on. SpringBoard, PosterBoard and icon services are excluded from this mode.</key>
+	<string>控制应用内的经典兼容模式和毛玻璃回退。Spotlight 仅在同时开启经典兼容模式和搜索选项时使用 UIKit 兼容键。SpringBoard、PosterBoard 与图标服务保持排除。</string>
+	<key>Classic App Mode</key>
+	<string>应用经典兼容模式（去液态玻璃）</string>
+	<key>Classic Blur Materials</key>
+	<string>经典毛玻璃材质替换</string>
+	<key>Icons and Symbols</key>
+	<string>全系统图标与功能符号</string>
+	<key>These settings affect the Home Screen, Dock, folders, App Library, Spotlight, Settings, App Switcher, Notification Center and share sheet. After changing icons, tap “Apply Changes and Respring” or “Refresh Icon Cache”.</key>
+	<string>统一作用于主屏幕、Dock、文件夹、App 资源库、Spotlight、设置、多任务、通知中心与分享菜单。更改图标选项后建议点击「应用更改并注销主屏幕」或「刷新全系统图标缓存」。</string>
+	<key>iOS 18.5 System App Icons</key>
+	<string>经典 iOS 18.5 系统 App 图标</string>
+	<key>Remove Third-Party Icon Gloss</key>
+	<string>第三方图标彻底去玻璃与高光</string>
+	<key>0.225 Corners &amp; Settings Icons</key>
+	<string>经典 0.225 圆角与设置功能图标</string>
+	<key>Home Screen and Animations</key>
+	<string>主屏幕与桌面动画</string>
+	<key>Classic Dock and 60 pt Grid</key>
+	<string>经典 Dock 栏与 60pt 桌面网格</string>
+	<key>Folder Blur and Transitions</key>
+	<string>经典文件夹材质与开合过渡</string>
+	<key>Spotlight, Library &amp; Edit Menu</key>
+	<string>Spotlight、搜索药丸、App 资源库与编辑菜单</string>
+	<key>Flat Widgets and Live Clock</key>
+	<string>小组件去玻璃与经典动态时钟</string>
+	<key>App Zoom Animations</key>
+	<string>经典应用启动/关闭缩放动画</string>
+	<key>Lock Screen, Notifications &amp; Control Center</key>
+	<string>锁屏、通知与控制中心</string>
+	<key>Clock and Quick Actions</key>
+	<string>锁屏经典时钟与快捷按钮</string>
+	<key>Passcode Blur and Keypad</key>
+	<string>锁屏经典密码模糊背景与键盘</string>
+	<key>Notifications and Media Player</key>
+	<string>通知中心与锁屏媒体播放器</string>
+	<key>Control Center Blur &amp; Sliders</key>
+	<string>经典控制中心材质与滑块</string>
+	<key>Wallpaper Editor and Widgets</key>
+	<string>壁纸编辑器去玻璃与组件定位</string>
+	<key>Built-in Apps</key>
+	<string>系统自带 App 界面还原</string>
+	<key>Calculator uses flat keys in both basic and scientific modes. Safari restores the classic status bar and bottom toolbar. To apply changes, close the app in the App Switcher and reopen it.</key>
+	<string>计算器在基础和科学模式中都使用扁平按键。Safari 恢复经典状态栏与底栏。修改对应 App 开关后，滑掉后台并重新打开该 App 即可生效。</string>
+	<key>Phone: 5 Tabs &amp; 75 pt Dial Pad</key>
+	<string>电话（经典 5 标签与 75pt 拨号盘）</string>
+	<key>Calculator: Flat Keys</key>
+	<string>计算器（基础与科学扁平按键）</string>
+	<key>Safari: Bars &amp; Blue Icons</key>
+	<string>Safari（状态栏、底栏与蓝色图标）</string>
+	<key>Music: Docked MiniPlayer</key>
+	<string>Apple Music（贴底迷你播放器）</string>
+	<key>Advanced and Diagnostics</key>
+	<string>高级与诊断</string>
+	<key>Diagnostic logs are in English. Logging is off by default to avoid disk writes and save power. Turn it on only when troubleshooting.</key>
+	<string>诊断日志使用英文，默认关闭以减少磁盘写入和耗电。仅在排查问题时开启。</string>
+	<key>Use Light Legacy Blur</key>
+	<string>固定浅色旧版模糊（Legacy Blur）</string>
+	<key>Diagnostic Logging</key>
+	<string>启用诊断日志</string>
+	<key>Maintenance</key>
+	<string>应用与维护</string>
+	<key>antiglass v0.1.1 Beta 1 · iOS 18.5 appearance on iOS 26.6.2</key>
+	<string>antiglass v0.1.1 Beta 1 · iOS 26.6.2 → iOS 18.5 还原</string>
+	<key>Apply Changes and Respring</key>
+	<string>应用更改并注销主屏幕（Respring）</string>
+	<key>Refresh Icon Cache</key>
+	<string>立即刷新全系统图标缓存</string>
+	<key>Reset All Settings</key>
+	<string>恢复全部默认设置</string>
+	<key>Apply</key>
+	<string>应用</string>
+	<key>Classic iOS 18 Look</key>
+	<string>启用 iOS 18 经典外观</string>
+	<key>Customize Appearance</key>
+	<string>自定义还原选项</string>
+	<key>Apply and Respring</key>
+	<string>应用更改并注销主屏幕</string>
+	<key>Couldn’t Load AntiGlass Settings</key>
+	<string>无法读取 AntiGlass 配置</string>
+	<key>Changes are saved automatically. Tap “Apply” to restart SpringBoard, then reopen the affected apps. You can still open AntiGlass from Liquid Glass when the master switch is off.</key>
+	<string>开关自动保存。点「应用」重启主屏幕，并重新打开相关 App。关闭总开关后仍可从 Liquid Glass 进入。</string>
+	<key>Couldn’t Save Settings</key>
+	<string>无法保存设置</string>
+	<key>Check the permissions on the preferences file.</key>
+	<string>请检查偏好设置文件权限。</string>
+	<key>OK</key>
+	<string>好</string>
+	<key>Reset All Settings?</key>
+	<string>恢复全部默认设置？</string>
+	<key>Apply Changes and Respring?</key>
+	<string>应用更改并重启主屏幕？</string>
+	<key>This will replace your current settings with the defaults.</key>
+	<string>当前开关选择将被覆盖。</string>
+	<key>Save your work before restarting SpringBoard.</key>
+	<string>请先保存正在编辑的内容。</string>
+	<key>Cancel</key>
+	<string>取消</string>
+	<key>Reset</key>
+	<string>恢复</string>
+	<key>Respring</key>
+	<string>注销</string>
+	<key>Respring?</key>
+	<string>注销主屏幕（Respring）</string>
+	<key>This will apply your antiglass settings and restart SpringBoard.</key>
+	<string>将应用当前 antiglass 设置并重启主屏幕。</string>
+	<key>Respring Now</key>
+	<string>立即注销</string>
+	<key>Icon Cache Refresh Requested</key>
+	<string>已发送图标缓存刷新</string>
+	<key>The icon service and SpringBoard have been asked to rebuild the icon cache. If you still see old icons, tap “Apply Changes and Respring”.</key>
+	<string>已通知 iconservicesagent 与主屏幕重建图标缓存。如部分界面仍显示旧缓存，可点击「应用更改并注销主屏幕」。</string>
+	<key>This will turn on all restoration options and turn off advanced options and diagnostics.</key>
+	<string>所有还原开关将恢复为默认开启，高级/诊断开关恢复为关闭。</string>
+	<key>Reset to Defaults</key>
+	<string>恢复默认</string>
+	<key>Defaults Restored</key>
+	<string>已恢复默认设置</string>
+	<key>Restart SpringBoard now to apply all default settings?</key>
+	<string>是否立即注销主屏幕使所有默认项生效？</string>
+	<key>Later</key>
+	<string>稍后</string>
+</dict>
+</plist>

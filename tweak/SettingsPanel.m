@@ -2,10 +2,16 @@
 #import <notify.h>
 #include "AGSchema.inc"
 #import "Prefs.h"
+#import "SettingsLocalization.h"
 
 #import <substrate.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+
+static NSData *AGChineseStringsData(void) {
+    return [NSData dataWithBytesNoCopy:AGChinese length:AGChinese_len freeWhenDone:NO];
+}
+
 @interface AGSettingsPanel : UITableViewController
 @property(nonatomic) BOOL compact;
 @property(nonatomic,copy) NSArray *groups;
@@ -16,7 +22,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"AntiGlass";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"应用" style:UIBarButtonItemStylePlain target:self action:@selector(applyChanges)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:AGText(@"Apply") style:UIBarButtonItemStylePlain target:self action:@selector(applyChanges)];
     self.values = [NSMutableDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath] ?:
                   [NSMutableDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath] ?: [NSMutableDictionary dictionary];
     if (self.compact) {
@@ -26,9 +32,9 @@
         self.tableView.rowHeight = 48;
         self.tableView.estimatedRowHeight = 0;
         self.groups = @[@[@{@"label":@"AntiGlass"},
-            @{@"label":@"启用 iOS 18 经典外观", @"key":@"enabled", @"default":@YES},
-            @{@"label":@"自定义还原选项", @"action":@"details"},
-            @{@"label":@"应用更改并注销主屏幕", @"action":@"applyAndRespring"}]];
+            @{@"label":@"Classic iOS 18 Look", @"key":@"enabled", @"default":@YES},
+            @{@"label":@"Customize Appearance", @"action":@"details"},
+            @{@"label":@"Apply and Respring", @"action":@"applyAndRespring"}]];
         return;
     }
     // The embedded schema is constant and the compact panel does not need it.
@@ -45,15 +51,16 @@
         groups = [parsed copy];
     });
     self.groups = groups;
-    if (!groups.count) self.title = @"无法读取 AntiGlass 配置";
+    if (!groups.count) self.title = AGText(@"Couldn’t Load AntiGlass Settings");
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.groups.count; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return [self.groups[s] count]-1; }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return self.groups[s][0][@"label"]; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return AGText(self.groups[s][0][@"label"]); }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (self.compact) return nil;
-    return s == 0 ? @"开关自动保存。点「应用」重启主屏幕，并重新打开相关 App。关闭总开关后仍可从 Liquid Glass 进入。" : self.groups[s][0][@"footerText"];
+    if (s == 0) return AGText(@"Changes are saved automatically. Tap “Apply” to restart SpringBoard, then reopen the affected apps. You can still open AntiGlass from Liquid Glass when the master switch is off.");
+    return AGText(self.groups[s][0][@"footerText"]);
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     NSDictionary *item = self.groups[ip.section][ip.row+1];
@@ -70,7 +77,7 @@
         }
     }
     UIListContentConfiguration *label = cell.defaultContentConfiguration;
-    label.text = item[@"label"];
+    label.text = AGText(item[@"label"]);
     label.textProperties.numberOfLines = 0;
     if (key) {
         UISwitch *toggle = (UISwitch *)cell.accessoryView;
@@ -93,8 +100,10 @@
     BOOL mirrored = (saved || ![[NSFileManager defaultManager] fileExistsAtPath:kIOS18PrefsCanonicalPath])
         && IOS18WritePrefsMirror(data, kIOS18PrefsMirrorPath);
     if (!saved && !mirrored) {
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"无法保存设置" message:@"请检查偏好设置文件权限。" preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:AGText(@"Couldn’t Save Settings")
+                                                                   message:AGText(@"Check the permissions on the preferences file.")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:AGText(@"OK") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:a animated:YES completion:nil];
         return NO;
     }
@@ -109,9 +118,13 @@
 }
 - (void)applyChanges { [self confirmReset:NO]; }
 - (void)confirmReset:(BOOL)reset {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:reset ? @"恢复全部默认设置？" : @"应用更改并重启主屏幕？" message:reset ? @"当前开关选择将被覆盖。" : @"请先保存正在编辑的内容。" preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:reset ? @"恢复" : @"应用" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action){
+    NSString *title = reset ? AGText(@"Reset All Settings?") : AGText(@"Apply Changes and Respring?");
+    NSString *message = reset ? AGText(@"This will replace your current settings with the defaults.")
+                              : AGText(@"Save your work before restarting SpringBoard.");
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:title message:message
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:AGText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:reset ? AGText(@"Reset") : AGText(@"Apply") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action){
         if (reset) {
             NSMutableDictionary *next = self.values.mutableCopy;
             for (NSArray *group in self.groups)
