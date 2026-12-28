@@ -131,11 +131,48 @@ static void checkRenderKeys(void) {
     CHECK(![IOS18IconRenderKey keyForIcon:b descriptor:nil]);
 }
 
+#import "../tweak/Compatibility/AGCapabilities.h"
+
+@interface CapabilitySample : NSObject
+- (BOOL)flagForValue:(long long)value;
+- (double)ratioForSize:(CGSize)size;
+@end
+
+@implementation CapabilitySample
+- (BOOL)flagForValue:(long long)value { return value > 0; }
+- (double)ratioForSize:(CGSize)size { return size.width + size.height; }
+@end
+
+static BOOL (*orig_capFlag)(id, SEL, long long) = NULL;
+static BOOL hook_capFlag(id self, SEL _cmd, long long value) {
+    return !orig_capFlag(self, _cmd, value);
+}
+
+static void checkCapabilities(void) {
+    const char *const longArg[1] = { @encode(long long) };
+    const char *const sizeArg[1] = { @encode(CGSize) };
+    const char *const wrongArg[1] = { "@" };
+
+    CHECK(AGHasInstanceMethodWithSignature(CapabilitySample.class, @selector(flagForValue:), 1, @encode(BOOL), longArg));
+    CHECK(!AGHasInstanceMethodWithSignature(CapabilitySample.class, @selector(flagForValue:), 2, @encode(BOOL), longArg));
+    CHECK(!AGHasInstanceMethodWithSignature(CapabilitySample.class, @selector(flagForValue:), 1, @encode(double), longArg));
+    CHECK(!AGHasInstanceMethodWithSignature(CapabilitySample.class, @selector(flagForValue:), 1, @encode(BOOL), wrongArg));
+    CHECK(AGHasInstanceMethodWithSignature(CapabilitySample.class, @selector(ratioForSize:), 1, @encode(double), sizeArg));
+
+    // Safe hook installs once, refuses duplicate install (idempotent), and preserves original behavior
+    CapabilitySample *sample = [CapabilitySample new];
+    CHECK([sample flagForValue:5] == YES);
+    CHECK(AGSafeHookInstance(CapabilitySample.class, @selector(flagForValue:), (IMP)hook_capFlag, (IMP *)&orig_capFlag, 1, @encode(BOOL), longArg));
+    CHECK(!AGSafeHookInstance(CapabilitySample.class, @selector(flagForValue:), (IMP)hook_capFlag, (IMP *)&orig_capFlag, 1, @encode(BOOL), longArg));
+    CHECK([sample flagForValue:5] == NO);
+}
+
 int main(void) {
     @autoreleasepool {
         checkIndex();
         checkRenderKeys();
-        puts("Icon index and local image cache key checks passed.");
+        checkCapabilities();
+        puts("Icon index, local image cache key, and runtime capability checks passed.");
     }
     return 0;
 }
