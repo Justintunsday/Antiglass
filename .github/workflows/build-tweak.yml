@@ -9,8 +9,10 @@ on:
       - 'tools/test_icon_bevel.c'
       - 'tools/test_icon_prefs.m'
       - 'tools/test_icon_cache.m'
+      - 'tools/test_compatibility_and_perf.c'
       - 'tools/test_settings_localization.m'
       - 'tools/test_settings_localization.py'
+      - 'tools/test_settings_schema.py'
       - '.github/workflows/build-tweak.yml'
   workflow_dispatch:
     inputs:
@@ -42,19 +44,25 @@ jobs:
           cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_icon_bevel.c -lm -o "$RUNNER_TEMP/test-icon-bevel"
           "$RUNNER_TEMP/test-icon-bevel"
 
-      - name: Verify icon directory lookup and cache invalidation
+      - name: Verify compatibility, layout, icon mirror, safe mode, logging, and performance budgets
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_compatibility_and_perf.c -lm -o "$RUNNER_TEMP/test-compat-perf"
+          "$RUNNER_TEMP/test-compat-perf"
+
+      - name: Verify icon directory lookup, cache invalidation, and runtime capabilities
         run: |
           clang -fobjc-arc -framework Foundation -framework CoreGraphics tools/test_icon_cache.m -o "$RUNNER_TEMP/test-icon-cache"
           "$RUNNER_TEMP/test-icon-cache"
 
-      - name: Verify preference notifications and mirror updates
+      - name: Verify preference notifications, validation, corruption recovery, and mirror updates
         run: |
           clang -fobjc-arc -fblocks -framework Foundation tools/test_icon_prefs.m -o "$RUNNER_TEMP/test-icon-prefs"
           "$RUNNER_TEMP/test-icon-prefs"
 
-      - name: Verify English diagnostics and settings translations
+      - name: Verify English diagnostics, settings translations, and schema compatibility
         run: |
           python3 tools/test_settings_localization.py
+          python3 tools/test_settings_schema.py
           clang -fobjc-arc -fblocks -framework Foundation tools/test_settings_localization.m -o "$RUNNER_TEMP/test-settings"
           "$RUNNER_TEMP/test-settings"
 

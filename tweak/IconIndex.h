@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <sys/stat.h>
 #import <unistd.h>
+#import <stdint.h>
 
 // One immutable snapshot per successful probe. Providers hold only the token
 // and their paths, so a refresh can release the rest of an obsolete index.
@@ -11,45 +12,79 @@
 @property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *lightPaths;
 @property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *darkPaths;
 @property (nonatomic, readonly) NSObject *token;
+@property (nonatomic, readonly) uint64_t contentFingerprint;
 + (instancetype)indexForDirectories:(NSArray<NSString *> *)directories;
 - (NSString *)signature;
 @end
 
-static NSDictionary<NSString *, NSString *> *IOS18IndexPNGs(NSString *directory, BOOL requireReadable) {
+static inline uint64_t IOS18HashFileStat(NSString *name, const struct stat *st) {
+    uint64_t h = 1469598103934665603ULL;
+    const char *s = name.UTF8String;
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+            h ^= (uint64_t)*p;
+            h *= 1099511628211ULL;
+        }
+    }
+    uint64_t sz = (uint64_t)st->st_size;
+    uint64_t sec = (uint64_t)st->st_mtimespec.tv_sec;
+    uint64_t nsec = (uint64_t)st->st_mtimespec.tv_nsec;
+    h ^= sz;   h *= 1099511628211ULL;
+    h ^= sec;  h *= 1099511628211ULL;
+    h ^= nsec; h *= 1099511628211ULL;
+    return h;
+}
+
+static NSDictionary<NSString *, NSString *> *IOS18IndexPNGs(NSString *directory,
+                                                            BOOL requireReadable,
+                                                            uint64_t *ioFingerprint) {
     NSArray<NSString *> *files = [NSFileManager.defaultManager contentsOfDirectoryAtPath:directory error:NULL];
     if (!files.count) return nil;
     NSMutableDictionary *paths = [NSMutableDictionary dictionaryWithCapacity:files.count];
     BOOL readable = !requireReadable;
+    uint64_t fp = 0;
     for (NSString *file in files) {
         if (file.length <= 4 || ![file hasSuffix:@".png"]) continue;
         NSString *path = [directory stringByAppendingPathComponent:file];
+        struct stat st;
+        if (stat(path.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         if (!readable && access(path.fileSystemRepresentation, R_OK) == 0) readable = YES;
         paths[[file substringToIndex:file.length - 4]] = path;
+        // Order-independent XOR mix of per-file (name, size, mtime_sec, mtime_nsec).
+        fp ^= IOS18HashFileStat(file, &st);
     }
-    return readable ? [paths copy] : nil;
+    if (!readable || !paths.count) return nil;
+    if (ioFingerprint) *ioFingerprint ^= fp;
+    return [paths copy];
 }
 
 @implementation IOS18ClassicIconIndex
 
 + (instancetype)indexForDirectories:(NSArray<NSString *> *)directories {
     for (NSString *directory in directories) {
-        NSDictionary *light = IOS18IndexPNGs(directory, YES);
+        uint64_t fp = 0;
+        NSDictionary *light = IOS18IndexPNGs(directory, YES, &fp);
         if (!light.count) continue;
+        uint64_t darkFP = 0;
+        NSDictionary *dark = IOS18IndexPNGs([directory stringByAppendingPathComponent:@"dark"], NO, &darkFP) ?: @{};
         IOS18ClassicIconIndex *index = [self new];
         index->_directory = [directory copy];
         index->_lightPaths = light;
-        index->_darkPaths = IOS18IndexPNGs([directory stringByAppendingPathComponent:@"dark"], NO) ?: @{};
+        index->_darkPaths = dark;
         index->_token = [NSObject new];
+        index->_contentFingerprint = fp ^ (darkFP * 0x9e3779b97f4a7c15ULL);
         return index;
     }
     return nil;
 }
 
 - (NSString *)signature {
-    struct stat st;
-    long long mtime = (stat(_directory.fileSystemRepresentation, &st) == 0) ? (long long)st.st_mtime : 0;
-    return [NSString stringWithFormat:@"%lu:%lu:%lld",
-            (unsigned long)_lightPaths.count, (unsigned long)_darkPaths.count, mtime];
+    // Prefix remains "<lightCount>:<darkCount>:" while trailing hex captures
+    // both light and dark file additions, deletions, and in-place replacements.
+    return [NSString stringWithFormat:@"%lu:%lu:%016llx",
+            (unsigned long)_lightPaths.count,
+            (unsigned long)_darkPaths.count,
+            (unsigned long long)_contentFingerprint];
 }
 
 @end

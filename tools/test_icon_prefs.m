@@ -89,11 +89,70 @@ static void checkMirror(void) {
     CHECK([fm removeItemAtPath:dir error:NULL]);
 }
 
+static void checkValidatedPersistenceAndUpgrade(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]);
+    NSString *canonical = [dir stringByAppendingPathComponent:@"prefs.plist"];
+    NSString *mirror = [dir stringByAppendingPathComponent:@"mirror.plist"];
+
+    // 1. Upgrade compatibility: v0.1.1 dict with only legacy keys yields defaults for new v0.1.2 features.
+    NSDictionary *legacy = @{@"enabled": @YES, @"homeDock": @NO, @"legacyBlur": @YES};
+    CHECK(IOS18SaveValidatedPrefsAtPaths(legacy, canonical, mirror, NO));
+    BOOL corrupt = NO;
+    NSMutableDictionary *loaded = IOS18LoadValidatedPrefsAtPaths(canonical, mirror, &corrupt);
+    CHECK(!corrupt && [loaded isEqual:legacy]);
+    uint32_t mask = IOS18MaskFromPrefsDictionary(loaded, NO);
+    CHECK((mask & IOS18FeatHomeDock) == 0);
+    CHECK((mask & IOS18FeatLegacyBlur) != 0);
+    CHECK((mask & IOS18FeatAutoAdaptation) != 0);
+    CHECK((mask & IOS18FeatSafeModeGuard) != 0);
+    CHECK((mask & IOS18FeatFollowLowPower) != 0);
+    CHECK((mask & IOS18FeatAdaptiveCache) != 0);
+    CHECK(IOS18PrefsPerformanceProfile(loaded) == AGPerfProfileAutomatic);
+
+    // 2. Bundle exclusion check
+    NSDictionary *withExcl = @{@"excludedBundleIDs": @[@"com.example.game", @"com.example.bank"]};
+    CHECK(IOS18BundleIsExcluded(withExcl, @"com.example.game"));
+    CHECK(IOS18BundleIsExcluded(withExcl, @"COM.EXAMPLE.BANK"));
+    CHECK(!IOS18BundleIsExcluded(withExcl, @"com.apple.mobilesafari"));
+
+    // 3. Corrupted canonical plist falls back cleanly to valid mirror without crashing
+    NSData *garbage = [@"not-a-valid-plist" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK([garbage writeToFile:canonical atomically:YES]);
+    loaded = IOS18LoadValidatedPrefsAtPaths(canonical, mirror, &corrupt);
+    CHECK(corrupt && [loaded isEqual:legacy]);
+
+    // 4. Save failure when canonical exists and is unwritable must return NO and keep mirror aligned
+    if (geteuid() != 0) {
+        CHECK(IOS18SaveValidatedPrefsAtPaths(legacy, canonical, mirror, NO));
+        NSString *lockedDir = [dir stringByAppendingPathComponent:@"locked"];
+        CHECK([fm createDirectoryAtPath:lockedDir withIntermediateDirectories:NO attributes:nil error:NULL]);
+        NSString *lockedCanon = [lockedDir stringByAppendingPathComponent:@"prefs.plist"];
+        NSString *lockedMirror = [dir stringByAppendingPathComponent:@"locked-mirror.plist"];
+        CHECK(IOS18SaveValidatedPrefsAtPaths(legacy, lockedCanon, lockedMirror, NO));
+        CHECK(chmod(lockedDir.fileSystemRepresentation, 0555) == 0);
+        BOOL saved = IOS18SaveValidatedPrefsAtPaths(@{@"homeDock": @YES}, lockedCanon, lockedMirror, NO);
+        CHECK(!saved);
+        // Mirror must still reflect old legacy state, not diverge!
+        CHECK([[NSDictionary dictionaryWithContentsOfFile:lockedMirror] isEqual:legacy]);
+        CHECK(chmod(lockedDir.fileSystemRepresentation, 0755) == 0);
+    }
+
+    // 5. Unified reset clears both canonical and mirror cleanly
+    CHECK(IOS18ResetValidatedPrefsAtPaths(canonical, mirror, NO));
+    CHECK(access(canonical.fileSystemRepresentation, F_OK) != 0);
+    CHECK(access(mirror.fileSystemRepresentation, F_OK) != 0);
+
+    CHECK([fm removeItemAtPath:dir error:NULL]);
+}
+
 int main(void) {
     @autoreleasepool {
         checkNotifications();
         checkMirror();
-        puts("Preference notifications and mirror checks passed.");
+        checkValidatedPersistenceAndUpgrade();
+        puts("Preference notifications, mirror, corruption recovery, save failure, and upgrade checks passed.");
     }
     return 0;
 }

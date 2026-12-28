@@ -1,8 +1,7 @@
 //
-// AntiglassRootListController.m — Native Settings.app preference panel for antiglass
-// Reads/writes canonical /var/mobile/Library/Preferences/com.ios18spec.classicui.plist
-// and mirrors to world-readable /private/var/tmp/ios18spec-prefs.plist (0644) so
-// Seatbelt-sandboxed iconservicesagent and all apps see changes with zero overhead.
+// AntiglassRootListController.m — Native PreferenceLoader panel for antiglass.
+// Shares unified validated persistence (Prefs.h) and bilingual localization
+// (SettingsLocalization.h) with the embedded Liquid Glass Settings panel.
 //
 
 #import <UIKit/UIKit.h>
@@ -12,6 +11,7 @@
 #import <sys/stat.h>
 #import "../Prefs.h"
 #import "../SettingsLocalization.h"
+#import "../Compatibility/AGCompatibility.h"
 
 @interface PSSpecifier : NSObject
 @property(nonatomic, copy) NSString *name;
@@ -38,32 +38,58 @@ static NSData *AGChineseStringsData(void) {
     return url ? [NSData dataWithContentsOfURL:url] : nil;
 }
 
+static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
+    const AGSystemRuntimeInfo *sys = AGCurrentSystemInfo();
+    AGDeviceMetrics dm = AGCurrentDeviceMetricsForView(view);
+    uint32_t mask = IOS18MaskFromPrefsDictionary(values, NO);
+    BOOL safeMode = AGIsSafeModeFlagPresent() ? YES : NO;
+    AGPerformanceProfile prof = IOS18PrefsPerformanceProfile(values);
+
+    NSMutableString *r = [NSMutableString stringWithCapacity:512];
+    [r appendString:@"Antiglass v0.1.2 Beta (1:0.1.2~beta1)\n"];
+    [r appendFormat:@"iOS: %s (%s) | Arch: %s\n", sys->versionString, sys->build, AGRuntimeArchitectureName()];
+    [r appendFormat:@"Compatibility Tier: %s (Supported: 26.0.0 - 27.0.1)\n", AGSystemSupportTierName(sys->tier)];
+    [r appendFormat:@"Device: %.0fx%.0f pt @%.0fx | FormFactor: %s | Zoomed: %s\n",
+                    dm.portraitWidth, dm.portraitHeight, dm.displayScale,
+                    AGFormFactorName(AGClassifyDeviceFormFactor(&dm)),
+                    dm.isDisplayZoomed ? "Yes" : "No"];
+    [r appendFormat:@"RAM: %.1f GiB | MaxFPS: %d Hz | SafeMode: %s\n",
+                    (double)dm.physicalMemory / (1024.0 * 1024.0 * 1024.0),
+                    dm.maxRefreshRateHz,
+                    safeMode ? "Active" : "Inactive"];
+    [r appendFormat:@"Performance Profile: %s | LowPower: %s | Mask: 0x%06x\n",
+                    AGPerformanceProfileName(prof),
+                    [[NSProcessInfo processInfo] isLowPowerModeEnabled] ? "On" : "Off",
+                    mask];
+    return r;
+}
+
 @implementation AntiglassRootListController {
     NSMutableDictionary<NSString *, id> *_prefs;
 }
 
 - (NSMutableDictionary<NSString *, id> *)_loadPrefsDict {
-    NSDictionary *disk = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath];
-    if (!disk) {
-        disk = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath];
-    }
-    return disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
+    return IOS18LoadValidatedPrefs(NULL);
 }
 
-- (void)_persistPrefsDict:(NSDictionary *)dict {
-    if (!dict) return;
-    NSData *data = IOS18SerializePrefs(dict);
-    if (data.length) {
-        [data writeToFile:kIOS18PrefsCanonicalPath atomically:YES];
-        chmod(kIOS18PrefsCanonicalPath.fileSystemRepresentation, 0644);
+- (void)_presentNoticeWithTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                message:message
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (BOOL)_savePrefsDict:(NSMutableDictionary<NSString *, id> *)next {
+    if ([_prefs isEqual:next]) return YES;
+    if (!IOS18SaveValidatedPrefs(next, YES)) {
+        [self _presentNoticeWithTitle:AGText(@"Couldn’t Save Settings")
+                              message:AGText(@"Check the permissions on the preferences file.")];
+        return NO;
     }
-    CFPreferencesSetMultiple((__bridge CFDictionaryRef)dict,
-                             NULL,
-                             (__bridge CFStringRef)kIOS18PrefsDomain,
-                             kCFPreferencesCurrentUser,
-                             kCFPreferencesAnyHost);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kIOS18PrefsDomain);
-    IOS18WritePrefsMirror(data, kIOS18PrefsMirrorPath);
+    IOS18PostPrefsChange(_prefs ?: @{}, next);
+    _prefs = next;
+    return YES;
 }
 
 - (NSArray *)specifiers {
@@ -90,6 +116,17 @@ static NSData *AGChineseStringsData(void) {
                                         action:@selector(confirmRespring)];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    NSMutableDictionary *latest = [self _loadPrefsDict];
+    if (_prefs && ![_prefs isEqual:latest]) {
+        _prefs = latest;
+        [self reloadSpecifiers];
+    } else if (!_prefs) {
+        _prefs = latest;
+    }
+}
+
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     if (!_prefs) _prefs = [self _loadPrefsDict];
     NSString *key = [specifier propertyForKey:@"key"];
@@ -105,12 +142,107 @@ static NSData *AGChineseStringsData(void) {
     if (!key.length) return;
 
     if ((_prefs[key] == value) || [_prefs[key] isEqual:value]) return;
-    NSMutableDictionary *next = _prefs.mutableCopy;
+    NSMutableDictionary *next = _prefs.mutableCopy ?: [NSMutableDictionary dictionary];
     if (value) next[key] = value;
     else [next removeObjectForKey:key];
-    [self _persistPrefsDict:next];
-    IOS18PostPrefsChange(_prefs, next);
-    _prefs = next;
+
+    if (![self _savePrefsDict:next]) {
+        // Revert UI control state on persistence failure so switches never misreport saved state.
+        [self reloadSpecifiers];
+    }
+}
+
+- (NSString *)_localizedProfileTitle:(AGPerformanceProfile)profile {
+    switch (profile) {
+        case AGPerfProfilePerformance: return AGText(@"Performance");
+        case AGPerfProfileBalanced:    return AGText(@"Balanced");
+        case AGPerfProfileEfficiency:  return AGText(@"Efficiency");
+        case AGPerfProfileAutomatic:
+        default:                       return AGText(@"Automatic");
+    }
+}
+
+- (void)selectPerformanceProfile {
+    if (!_prefs) _prefs = [self _loadPrefsDict];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:AGText(@"Performance Profile")
+                                                                   message:AGText(@"Choose how aggressively Antiglass caches icons and reduces background rendering work.")
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (int i = 0; i <= (int)AGPerfProfileEfficiency; ++i) {
+        AGPerformanceProfile prof = (AGPerformanceProfile)i;
+        [sheet addAction:[UIAlertAction actionWithTitle:[self _localizedProfileTitle:prof]
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction *act) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            NSMutableDictionary *next = s->_prefs.mutableCopy ?: [NSMutableDictionary dictionary];
+            next[@"performanceProfile"] = @(i);
+            [s _savePrefsDict:next];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:AGText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)showCompatibilityReport {
+    if (!_prefs) _prefs = [self _loadPrefsDict];
+    NSString *report = AGBuildPrefsEnglishReport(_prefs, self.view);
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AGText(@"Compatibility Report")
+                                                                message:report
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"Copy Report")
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(__unused UIAlertAction *act) {
+        [UIPasteboard generalPasteboard].string = report;
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)exportDiagnosticReport {
+    if (!_prefs) _prefs = [self _loadPrefsDict];
+    NSString *report = AGBuildPrefsEnglishReport(_prefs, self.view);
+    [report writeToFile:@"/private/var/tmp/ios18spec-report.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    chmod("/private/var/tmp/ios18spec-report.txt", 0644);
+    [UIPasteboard generalPasteboard].string = report;
+    [self _presentNoticeWithTitle:AGText(@"Report Exported")
+                          message:AGText(@"The English diagnostic report was copied to the clipboard and written to /private/var/tmp/ios18spec-report.txt.")];
+}
+
+- (void)clearDiagnosticLogs {
+    AGClearAllDiagnosticLogs();
+    notify_post(kIOS18ClearLogsNotify);
+    [self _presentNoticeWithTitle:AGText(@"Diagnostic Logs Cleared")
+                          message:AGText(@"All Antiglass diagnostic log files have been removed.")];
+}
+
+- (void)clearSafeMode {
+    AGClearSafeModeState();
+    notify_post(kIOS18ResetSafeModeNotify);
+    [self _presentNoticeWithTitle:AGText(@"Safe Mode State Cleared")
+                          message:AGText(@"Restart SpringBoard to resume normal operation.")];
+}
+
+- (void)releaseUnusedCaches {
+    IOS18ReleaseUnusedCaches();
+    [self _presentNoticeWithTitle:AGText(@"Unused Caches Released")
+                          message:AGText(@"Rebuildable icon and UI caches have been cleared.")];
+}
+
+- (void)resetCompatibilitySettings {
+    if (!_prefs) _prefs = [self _loadPrefsDict];
+    NSMutableDictionary *next = _prefs.mutableCopy ?: [NSMutableDictionary dictionary];
+    for (NSString *k in @[@"autoAdaptation", @"safeModeEnabled", @"performanceProfile",
+                          @"followLowPowerMode", @"adaptiveCacheBudget", @"excludedBundleIDs"]) {
+        [next removeObjectForKey:k];
+    }
+    if ([self _savePrefsDict:next]) {
+        [self reloadSpecifiers];
+        [self _presentNoticeWithTitle:AGText(@"Compatibility Settings Reset")
+                              message:AGText(@"Compatibility and performance preferences were restored to defaults.")];
+    }
 }
 
 - (void)confirmRespring {
@@ -132,11 +264,8 @@ static NSData *AGChineseStringsData(void) {
 
 - (void)purgeIconCaches {
     IOS18RefreshIconCaches();
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:AGText(@"Icon Cache Refresh Requested")
-                                                                message:AGText(@"The icon service and SpringBoard have been asked to rebuild the icon cache. If you still see old icons, tap “Apply Changes and Respring”.")
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:AGText(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    [self _presentNoticeWithTitle:AGText(@"Icon Cache Refresh Requested")
+                          message:AGText(@"The icon service and SpringBoard have been asked to rebuild the icon cache. If you still see old icons, tap “Apply Changes and Respring”.")];
 }
 
 - (void)resetAllDefaults {
@@ -150,12 +279,13 @@ static NSData *AGChineseStringsData(void) {
                                          handler:^(__unused UIAlertAction *action) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        NSDictionary *previous = s->_prefs ?: [s _loadPrefsDict];
+        NSDictionary *previous = [s->_prefs copy] ?: [s _loadPrefsDict];
+        if (!IOS18ResetValidatedPrefs(YES)) {
+            [s _presentNoticeWithTitle:AGText(@"Couldn’t Save Settings")
+                               message:AGText(@"Check the permissions on the preferences file.")];
+            return;
+        }
         s->_prefs = [NSMutableDictionary dictionary];
-        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:kIOS18PrefsDomain];
-        CFPreferencesAppSynchronize((__bridge CFStringRef)kIOS18PrefsDomain);
-        unlink(kIOS18PrefsCanonicalPath.fileSystemRepresentation);
-        unlink(kIOS18PrefsMirrorPath.fileSystemRepresentation);
         IOS18PostPrefsChange(previous, s->_prefs);
         [s reloadSpecifiers];
         UIAlertController *done = [UIAlertController alertControllerWithTitle:AGText(@"Defaults Restored")

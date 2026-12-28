@@ -49,10 +49,8 @@ static char kIOS18ScaledFontKey;
 
 static CGFloat IOS18TargetPortraitClockFontSize(void) {
     if (![NSThread isMainThread]) return 0.0;
-    CGSize size = UIScreen.mainScreen.bounds.size;
-    if (CGSizeEqualToSize(size, CGSizeMake(393, 852)) && UIScreen.mainScreen.scale == 3.0) return 100.0;
-    if (CGSizeEqualToSize(size, CGSizeMake(430, 932))) return 108.0;
-    return 0.0;
+    AGDeviceMetrics m = AGCurrentDeviceMetricsForView(nil);
+    return (CGFloat)AGTargetPortraitClockFontSize(&m);
 }
 
 static UIFont *IOS18CalibrateClockFont(UIFont *font) {
@@ -708,24 +706,24 @@ static void IOS18StyleMediaActivity(UIView *content) {
 %end // SpringBoardCoverSheetClassic
 
 void IOS18InitCoverSheetPoster(void) {
-    if (IOS18FeatOn(IOS18FeatPosterEditor)) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
         Class pickerClass = NSClassFromString(@"PREditingContentStylePickerComponentViewController");
         if (pickerClass) {
-            Method update = class_getInstanceMethod(pickerClass,
-                NSSelectorFromString(@"updateEditingContentStyleItemsWithGlassSelectionEnabled:"));
-            if (update && method_getNumberOfArguments(update) == 3) {
-                char ret[32], arg[32];
-                method_getReturnType(update, ret, sizeof(ret));
-                method_getArgumentType(update, 2, arg, sizeof(arg));
-                if (!strcmp(ret, @encode(void)) && !strcmp(arg, @encode(BOOL))) {
-                    %init(ClassicPicker);
-                }
+            static const char *const kBoolArg[1] = { @encode(BOOL) };
+            if (AGHasInstanceMethodWithSignature(pickerClass,
+                    NSSelectorFromString(@"updateEditingContentStyleItemsWithGlassSelectionEnabled:"),
+                    1, @encode(void), kBoolArg)) {
+                %init(ClassicPicker);
             }
         }
-    }
-    %init(CoverSheetPosterClassic);
+        %init(CoverSheetPosterClassic);
+    });
 }
 
 void IOS18InitSpringBoardCoverSheet(void) {
-    %init(SpringBoardCoverSheetClassic);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        %init(SpringBoardCoverSheetClassic);
+    });
 }

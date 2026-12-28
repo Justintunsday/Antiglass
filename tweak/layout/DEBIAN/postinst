@@ -8,6 +8,17 @@ for ROOT in "" "/rootfs"; do
 
     if [ -d "$SRC_ICONS" ]; then
         mkdir -p "$MIRROR_ICONS/dark" 2>/dev/null || true
+        # Prune stale mirrored PNGs removed from user source directory before copying current ones.
+        for f in "$MIRROR_ICONS"/*.png; do
+            [ -f "$f" ] || continue
+            base=$(basename "$f")
+            [ -f "$SRC_ICONS/$base" ] || rm -f "$f" 2>/dev/null || true
+        done
+        for f in "$MIRROR_ICONS/dark"/*.png; do
+            [ -f "$f" ] || continue
+            base=$(basename "$f")
+            [ -f "$SRC_ICONS/dark/$base" ] || rm -f "$f" 2>/dev/null || true
+        done
         cp -f "$SRC_ICONS"/*.png "$MIRROR_ICONS/" 2>/dev/null || true
         if [ -d "$SRC_ICONS/dark" ]; then
             cp -f "$SRC_ICONS/dark"/*.png "$MIRROR_ICONS/dark/" 2>/dev/null || true
@@ -15,6 +26,9 @@ for ROOT in "" "/rootfs"; do
         chmod 0755 "$MIRROR_ICONS" "$MIRROR_ICONS/dark" 2>/dev/null || true
         chmod 0644 "$MIRROR_ICONS"/*.png "$MIRROR_ICONS/dark"/*.png 2>/dev/null || true
     fi
+
+    # Clear stale Safe Mode boot markers on package install/upgrade.
+    rm -f "${ROOT}/private/var/tmp/ios18spec.safemode" "${ROOT}/private/var/tmp/ios18spec-boot-state.txt" 2>/dev/null || true
 
     if [ -d "$CACHE_DIR" ]; then
         rm -rf "$CACHE_DIR"/* "$CACHE_DIR"/.antiglass-stamp 2>/dev/null || true

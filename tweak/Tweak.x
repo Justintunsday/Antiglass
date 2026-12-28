@@ -1,12 +1,12 @@
 //
-// Tweak.x — antiglass (v0.1.1)
-// Core runtime entry point, fast-path feature-flag & Liquid Glass rollback,
-// shared UI/material helpers, and sandbox icon mirror for SpringBoard.
-//
-// Target: iOS 26.6.2 (23G90) -> iOS 18.5 (22F76), 393x852 pt @3x
+// Tweak.x — antiglass (v0.1.2 Beta)
+// Core runtime entry point, strict OS version gating (iOS 26.0 .. 27.0.1),
+// crash-loop Safe Mode guard, idempotent feature hooks, adaptive device helpers,
+// incremental sandbox icon mirror, and event-driven memory/power management.
 //
 
 #import "Common.h"
+#import "IconMirror.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <dlfcn.h>
 #import <notify.h>
@@ -16,6 +16,8 @@
 #import <sys/stat.h>
 
 _Atomic(uint32_t) kIOS18FeatureMask = IOS18FeatDefaultMask;
+_Atomic(uint8_t) kAGPerfProfile = AGPerfProfileAutomatic;
+_Atomic(bool) kAGSafeModeActive = false;
 BOOL kIsSystemShellProcess = NO;
 BOOL kIsPosterProcess = NO;
 BOOL kIsSpotlightProcess = NO;
@@ -23,22 +25,20 @@ BOOL kSkipCompatDesign = NO;
 IOS18ProcessKind kIOS18ProcKind = IOS18ProcOther;
 
 // ============================================================================
-// Shared Low-Overhead Runtime Helpers
+// Structured English Diagnostic Logging (Zero Disk I/O When Disabled)
 // ============================================================================
-void IOS18DebugLog(NSString *line) {
+void IOS18LogStructured(AGLogLevel level, const char *module, NSString *line) {
     if (!IOS18FeatOn(IOS18FeatDebugLog) || !line.length) return;
-    static NSString *sLogPath = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        sLogPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ios18spec-loaded.txt"];
-    });
-    FILE *fp = fopen(sLogPath.UTF8String, "a");
-    if (fp) {
-        fprintf(fp, "%s\n", line.UTF8String);
-        fclose(fp);
-    }
+    AGWriteStructuredLog(kAGMainLogPath, level, module, line);
 }
 
+void IOS18DebugLog(NSString *line) {
+    IOS18LogStructured(AGLogLevelInfo, "Core", line);
+}
+
+// ============================================================================
+// Shared Low-Overhead Runtime Helpers
+// ============================================================================
 @protocol IOS18GlassEffectTintProto <NSObject>
 @optional
 - (UIColor *)tintColor;
@@ -126,7 +126,7 @@ void IOS18HideGlassSubviews(UIView *v) {
 }
 
 void IOS18SetContinuousCornerRadius(UIView *v, CGFloat radius) {
-    if (!v) return;
+    if (!v || !isfinite(radius) || radius < 0.0) return;
     if ([v respondsToSelector:@selector(_setContinuousCornerRadius:)]) {
         if ([v respondsToSelector:@selector(_continuousCornerRadius)] &&
             fabs([v _continuousCornerRadius] - radius) < 0.01) {
@@ -220,15 +220,17 @@ BOOL IOS18InCC(UIView *view) {
     return NO;
 }
 
-// Exact 22F76 / 23G90 screen-size fallback for 393x852 @3x (2556 px) when
-// MobileGestalt ProductType is not in Apple's hardcoded hash table.
+// Adaptive screen-size category fallback for unmapped iPhone profiles when MobileGestalt returns 0.
 NSInteger IOS18FixScreenSizeCategory(UIScreen *screen, NSInteger orig) {
     if (orig != 0 || !screen) return orig;
     if (screen.traitCollection.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return orig;
-    CGFloat maxPt = MAX(screen.bounds.size.width, screen.bounds.size.height);
-    if (maxPt >= 850.0 && maxPt <= 880.0) return 5;  // 393x852 / 402x874
-    if (maxPt >= 920.0 && maxPt <= 970.0) return 10; // Pro Max
-    return orig;
+    AGDeviceMetrics m;
+    memset(&m, 0, sizeof(m));
+    m.isPhone = true;
+    m.portraitWidth = MIN(screen.bounds.size.width, screen.bounds.size.height);
+    m.portraitHeight = MAX(screen.bounds.size.width, screen.bounds.size.height);
+    m.displayScale = screen.scale;
+    return (NSInteger)AGComputeScreenSizeCategoryFallback(&m, (int64_t)orig);
 }
 
 // ============================================================================
@@ -307,7 +309,7 @@ static BOOL hook_os_feature_enabled_impl(const char *domain, const char *feature
             }
         }
     }
-    return orig_os_feature_enabled_impl(domain, feature);
+    return orig_os_feature_enabled_impl ? orig_os_feature_enabled_impl(domain, feature) : NO;
 }
 
 // Spotlight opts in to the UIKit key only while both switches are on.
@@ -448,60 +450,23 @@ static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
 %end // GlassVisualEffectHooks
 
 // ============================================================================
-// 3. SpringBoard Classic Icon Sandbox Mirror & Cache Purge Listener
+// 3. SpringBoard Incremental Classic Icon Sandbox Mirror & Cache Purge Listener
 // ============================================================================
-static BOOL IOS18SyncOneIconFile(NSString *src, NSString *dst) {
-    struct stat sst, dstSt;
-    if (stat(src.fileSystemRepresentation, &sst) != 0) return NO;
-    if (stat(dst.fileSystemRepresentation, &dstSt) == 0 &&
-        dstSt.st_size == sst.st_size &&
-        dstSt.st_mtime >= sst.st_mtime) {
-        return NO;
-    }
-    NSData *data = [NSData dataWithContentsOfFile:src];
-    if (!data.length) return NO;
-    if ([data writeToFile:dst atomically:YES]) {
-        chmod(dst.fileSystemRepresentation, 0644);
-        return YES;
-    }
-    return NO;
-}
-
 static void IOS18SyncClassicIconsToSandboxMirror(void) {
     // SpringBoard runs unsandboxed as mobile and can read /var/mobile/Library/IOS18Icons.
-    // Mirror PNGs as real files into /private/var/tmp/ios18spec-icons so Seatbelt-sandboxed
-    // iconservicesagent can read them identically on both RootHide and Rootless.
-    NSString *srcDir = @"/var/mobile/Library/IOS18Icons";
-    struct stat st;
-    if (stat(srcDir.fileSystemRepresentation, &st) != 0 || !S_ISDIR(st.st_mode)) return;
-
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dstDir = @"/private/var/tmp/ios18spec-icons";
-    NSString *dstDark = [dstDir stringByAppendingPathComponent:@"dark"];
-    if (access(dstDark.fileSystemRepresentation, F_OK) != 0) {
-        [fm createDirectoryAtPath:dstDark withIntermediateDirectories:YES attributes:nil error:nil];
-        chmod(dstDir.fileSystemRepresentation, 0755);
-        chmod(dstDark.fileSystemRepresentation, 0755);
+    // Incrementally mirror valid PNGs (and prune removed ones) under /private/var/tmp/ios18spec-icons
+    // so Seatbelt-sandboxed iconservicesagent sees additions, replacements, and deletions accurately.
+    AGIconMirrorResult res = AGSyncIconMirrorDirectories("/var/mobile/Library/IOS18Icons",
+                                                         "/private/var/tmp/ios18spec-icons");
+    if (res.sourceInaccessible) {
+        AGLogWarn("Icons", @"Source icon directory temporarily inaccessible; preserving existing mirror.");
+        return;
     }
-
-    NSUInteger updated = 0;
-    for (NSString *f in [fm contentsOfDirectoryAtPath:srcDir error:nil]) {
-        if (![f hasSuffix:@".png"]) continue;
-        if (IOS18SyncOneIconFile([srcDir stringByAppendingPathComponent:f],
-                                 [dstDir stringByAppendingPathComponent:f])) {
-            updated++;
-        }
+    if (res.skippedCorrupt > 0) {
+        AGLogWarn("Icons", @"Skipped %zu invalid or corrupt icon PNG files during mirror sync.", res.skippedCorrupt);
     }
-    NSString *srcDark = [srcDir stringByAppendingPathComponent:@"dark"];
-    for (NSString *f in [fm contentsOfDirectoryAtPath:srcDark error:nil]) {
-        if (![f hasSuffix:@".png"]) continue;
-        if (IOS18SyncOneIconFile([srcDark stringByAppendingPathComponent:f],
-                                 [dstDark stringByAppendingPathComponent:f])) {
-            updated++;
-        }
-    }
-    if (updated > 0) {
-        IOS18DebugLog([NSString stringWithFormat:@"Mirrored %lu classic system icons -> %@", (unsigned long)updated, dstDir]);
+    if (res.updated > 0 || res.removed > 0) {
+        AGLogInfo("Icons", @"Synchronized icon mirror (updated=%zu, removed=%zu).", res.updated, res.removed);
         notify_post(kIOS18PurgeNotify);
     }
 }
@@ -518,6 +483,10 @@ static void IOS18SyncClassicIconsToSandboxMirror(void) {
 @end
 
 static void IOS18PurgeSpringBoardIconCaches(void) {
+    // Re-sync mirror on explicit refresh so deleted/replaced icons take effect immediately.
+    if (kIsSystemShellProcess && IOS18FeatOn(IOS18FeatClassicSystemIcons)) {
+        IOS18SyncClassicIconsToSandboxMirror();
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             Class ctrlCls = NSClassFromString(@"SBIconController");
@@ -550,6 +519,10 @@ static void IOS18PurgeSpringBoardIconCaches(void) {
 
 static void IOS18TriggerCleanRespring(void) {
     IOS18SyncPrefsMirror();
+    // Mark intentional respring so Safe Mode crash-loop detection never miscounts it.
+    AGMarkIntentionalRespring();
+    AGMarkSpringBoardBootHealthy();
+    AGLogInfo("Core", @"Triggering intentional SpringBoard respring.");
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             Class fbCls = NSClassFromString(@"FBSystemService");
@@ -565,42 +538,190 @@ static void IOS18TriggerCleanRespring(void) {
 }
 
 // ============================================================================
-// 4. Constructor
+// 4. Idempotent Hook Installation & Runtime Recovery
 // ============================================================================
-extern void IOS18InitSpotlightSearch(void);
-extern void AGInstallGlassSettings(void);
+static atomic_bool sHookedFeatureFlags = false;
+static atomic_bool sHookedVisualEffects = false;
+static atomic_bool sHookedCompatBundle = false;
+
+static void IOS18UpdateRegistryForMask(uint32_t mask, BOOL safeMode) {
+    AGModuleStatus (^stateFor)(BOOL on) = ^AGModuleStatus(BOOL on) {
+        if (safeMode) return AGModStatusSafeModeSuspended;
+        return on ? AGModStatusActive : AGModStatusDisabled;
+    };
+    AGFeatureRegistrySetStatus(AGModGlobalCompat, stateFor((mask & IOS18FeatGlobalCompat) != 0 && !kSkipCompatDesign), NULL);
+    AGFeatureRegistrySetStatus(AGModVisualEffects, stateFor((mask & IOS18FeatVisualEffects) != 0 && !kIsSpotlightProcess), NULL);
+    if (kIOS18ProcKind == IOS18ProcSpringBoard) {
+        AGFeatureRegistrySetStatus(AGModHomeScreen, stateFor((mask & IOS18FeatHomeDock) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModDock, stateFor((mask & IOS18FeatHomeDock) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModFolders, stateFor((mask & IOS18FeatHomeFolders) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModAppLibrary, stateFor((mask & IOS18FeatHomeSearchLibrary) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModWidgets, stateFor((mask & IOS18FeatHomeWidgetsClock) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModLockScreen, stateFor((mask & IOS18FeatLockClockActions) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModPasscode, stateFor((mask & IOS18FeatLockPasscode) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModNotificationCenter, stateFor((mask & IOS18FeatNotifPlayer) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModControlCenter, stateFor((mask & IOS18FeatControlCenter) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModWallpaperEditor, stateFor((mask & IOS18FeatPosterEditor) != 0), NULL);
+    } else if (kIOS18ProcKind == IOS18ProcSpotlight) {
+        AGFeatureRegistrySetStatus(AGModSpotlight, stateFor((mask & IOS18FeatHomeSearchLibrary) != 0), NULL);
+    } else if (kIOS18ProcKind == IOS18ProcPoster) {
+        AGFeatureRegistrySetStatus(AGModLockScreen, stateFor((mask & IOS18FeatLockClockActions) != 0), NULL);
+        AGFeatureRegistrySetStatus(AGModWallpaperEditor, stateFor((mask & IOS18FeatPosterEditor) != 0), NULL);
+    } else if (kIOS18ProcKind == IOS18ProcPhone) {
+        AGFeatureRegistrySetStatus(AGModPhone, stateFor((mask & IOS18FeatAppPhone) != 0), NULL);
+    } else if (kIOS18ProcKind == IOS18ProcCalculator) {
+        AGFeatureRegistrySetStatus(AGModCalculator, stateFor((mask & IOS18FeatAppCalculator) != 0), NULL);
+    } else if (kIOS18ProcKind == IOS18ProcSafari) {
+        AGFeatureRegistrySetStatus(AGModSafari, stateFor((mask & IOS18FeatAppSafari) != 0), NULL);
+    } else if (kIOS18ProcKind == IOS18ProcMusic) {
+        AGFeatureRegistrySetStatus(AGModMusic, stateFor((mask & IOS18FeatAppMusic) != 0), NULL);
+    }
+}
+
+static void IOS18EnsureHooksInstalledForMask(uint32_t mask) {
+    if (!mask || atomic_load_explicit(&kAGSafeModeActive, memory_order_relaxed)) return;
+
+    BOOL searchCompat = kIsSpotlightProcess && (mask & IOS18FeatHomeSearchLibrary);
+    kSkipCompatDesign = kIsSystemShellProcess || (kIsSpotlightProcess && !searchCompat) ||
+                        kIsPosterProcess || (kIOS18ProcKind == IOS18ProcIconServicesAgent);
+
+    if (!kIsSpotlightProcess) {
+        BOOL needFF = (mask & IOS18FeatGlobalCompat) != 0 ||
+                      ((kIsSystemShellProcess || kIsPosterProcess) && (mask & IOS18FeatLockPasscode)) ||
+                      (kIOS18ProcKind == IOS18ProcPhone && (mask & IOS18FeatAppPhone)) ||
+                      (kIOS18ProcKind == IOS18ProcSafari && (mask & IOS18FeatAppSafari)) ||
+                      (kIOS18ProcKind == IOS18ProcMusic && (mask & IOS18FeatAppMusic));
+        if (needFF && !atomic_exchange(&sHookedFeatureFlags, true)) {
+            void *ffSym = dlsym(RTLD_DEFAULT, "_os_feature_enabled_impl");
+            if (ffSym) {
+                MSHookFunction(ffSym,
+                               (void *)hook_os_feature_enabled_impl,
+                               (void **)&orig_os_feature_enabled_impl);
+            }
+        }
+        if ((mask & IOS18FeatVisualEffects) && !atomic_exchange(&sHookedVisualEffects, true)) {
+            %init(GlassVisualEffectHooks);
+        }
+    }
+
+    if (!kSkipCompatDesign && (mask & IOS18FeatGlobalCompat) && !atomic_exchange(&sHookedCompatBundle, true)) {
+        MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey,
+                       (void *)hook_CFBundleGetValueForInfoDictionaryKey,
+                       (void **)&orig_CFBundleGetValueForInfoDictionaryKey);
+        MSHookFunction((void *)CFBundleGetInfoDictionary,
+                       (void *)hook_CFBundleGetInfoDictionary,
+                       (void **)&orig_CFBundleGetInfoDictionary);
+        void *solSym = kIsSpotlightProcess ? NULL : dlsym(RTLD_DEFAULT, "_UISolariumEnabled");
+        if (solSym) {
+            MSHookFunction(solSym,
+                           (void *)hook_UISolariumEnabled,
+                           (void **)&orig_UISolariumEnabled);
+        }
+        %init(CompatBundleHooks);
+    }
+
+    switch (kIOS18ProcKind) {
+        case IOS18ProcSpringBoard: {
+            if (mask & IOS18FeatClassicSystemIcons) {
+                IOS18SyncClassicIconsToSandboxMirror();
+            }
+            if (mask & IOS18FeatIconPipelineMask) {
+                IOS18InitIconGlassOff();
+            }
+            if (mask & (IOS18FeatHomeDock | IOS18FeatHomeFolders |
+                        IOS18FeatHomeSearchLibrary | IOS18FeatHomeWidgetsClock |
+                        IOS18FeatClassicAppZoom | IOS18FeatIconPipelineMask)) {
+                IOS18InitSpringBoardHome();
+            }
+            if (mask & IOS18FeatControlCenter) {
+                IOS18InitControlCenter();
+            }
+            if (mask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
+                IOS18InitCoverSheetPoster();
+            }
+            if (mask & (IOS18FeatLockPasscode | IOS18FeatNotifPlayer)) {
+                IOS18InitSpringBoardCoverSheet();
+            }
+            break;
+        }
+        case IOS18ProcSpotlight:
+            if (mask & IOS18FeatHomeSearchLibrary) IOS18InitSpotlightSearch();
+            if (mask & IOS18FeatIconPipelineMask) IOS18InitIconGlassOff();
+            break;
+        case IOS18ProcPoster:
+            if (mask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
+                IOS18InitCoverSheetPoster();
+            }
+            break;
+        case IOS18ProcPhone:
+            if (mask & IOS18FeatAppPhone) IOS18InitPhoneClassic();
+            break;
+        case IOS18ProcCalculator:
+            if (mask & IOS18FeatAppCalculator) IOS18InitCalculatorClassic();
+            break;
+        case IOS18ProcSafari:
+            if (mask & IOS18FeatAppSafari) IOS18InitSafariClassic();
+            break;
+        case IOS18ProcMusic:
+            if (mask & IOS18FeatAppMusic) IOS18InitMusicClassic();
+            break;
+        default:
+            if ((mask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) &&
+                (NSClassFromString(@"PREditorRootViewController") != nil ||
+                 NSClassFromString(@"CSProminentTimeView") != nil)) {
+                IOS18InitCoverSheetPoster();
+            }
+            break;
+    }
+}
+
+static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
+    if (IOS18PrefsFlagFileExists("disable")) return IOS18FeatNone;
+    NSDictionary *dict = IOS18LoadValidatedPrefs(NULL);
+    AGPerformanceProfile prof = IOS18PrefsPerformanceProfile(dict);
+    atomic_store_explicit(&kAGPerfProfile, (uint8_t)prof, memory_order_relaxed);
+    uint32_t mask = IOS18MaskFromPrefsDictionary(dict, NO);
+
+    // Honor per-app exclusion list for third-party applications (never exclude system shell/Settings).
+    if (kIOS18ProcKind == IOS18ProcOther) {
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+        if (bid.length && ![bid isEqualToString:@"com.apple.Preferences"] &&
+            IOS18BundleIsExcluded(dict, bid)) {
+            mask &= ~(IOS18FeatGlobalCompat | IOS18FeatVisualEffects);
+        }
+    }
+    return mask;
+}
+
+// ============================================================================
+// 5. Constructor
+// ============================================================================
 %ctor {
     @autoreleasepool {
+        NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
+        BOOL isPreferences = [procName isEqualToString:@"Preferences"];
+
+        // Always install Settings panel in Preferences so the user can inspect status,
+        // recover from Safe Mode, or re-enable Antiglass even when disabled.
+        if (isPreferences) {
+            AGInstallGlassSettings();
+        }
+
         if (IOS18PrefsFlagFileExists("disable")) {
             atomic_store_explicit(&kIOS18FeatureMask, IOS18FeatNone, memory_order_relaxed);
             return;
         }
 
-        NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
-        if ([procName isEqualToString:@"Preferences"]) AGInstallGlassSettings();
+        // Strict system version scope gate: iOS 26.0.0 .. 27.0.1 only.
+        const AGSystemRuntimeInfo *sysInfo = AGCurrentSystemInfo();
+        if (sysInfo->tier == AGSystemSupportUnsupported) {
+            atomic_store_explicit(&kIOS18FeatureMask, IOS18FeatNone, memory_order_relaxed);
+            return;
+        }
+
         if ([procName isEqualToString:@"SpringBoard"]) {
             kIOS18ProcKind = IOS18ProcSpringBoard;
             kIsSystemShellProcess = YES;
-            // Always mirror persistent preferences into /private/var/tmp/ios18spec-prefs.plist
-            // and register Respring / Icon Refresh listeners even if master switch is OFF,
-            // so the user can toggle antiglass back ON from Settings and Respring cleanly.
-            IOS18SyncPrefsMirror();
-            static int sSBRespringToken = 0;
-            notify_register_dispatch(kIOS18RespringNotify,
-                                     &sSBRespringToken,
-                                     dispatch_get_main_queue(),
-                                     ^(int token) {
-                (void)token;
-                IOS18TriggerCleanRespring();
-            });
-            static int sSBRefreshToken = 0;
-            notify_register_dispatch(kIOS18RefreshSBNotify,
-                                     &sSBRefreshToken,
-                                     dispatch_get_main_queue(),
-                                     ^(int token) {
-                (void)token;
-                IOS18PurgeSpringBoardIconCaches();
-            });
         } else if ([procName isEqualToString:@"Spotlight"]) {
             kIOS18ProcKind = IOS18ProcSpotlight;
             kIsSpotlightProcess = YES;
@@ -619,12 +740,62 @@ extern void AGInstallGlassSettings(void);
             kIOS18ProcKind = IOS18ProcMusic;
         }
 
-        uint32_t initialMask = IOS18ReadPrefsMask(NO);
+        uint32_t initialMask = IOS18ComputeEffectiveMaskForProcess();
         atomic_store_explicit(&kIOS18FeatureMask, initialMask, memory_order_relaxed);
-        // Only SpringBoard has work to do without installed UI hooks:
-        // it must keep the preferences mirror and respring controls live.
-        if (!initialMask && !kIsSystemShellProcess) return;
 
+        // SpringBoard crash-loop protection & recovery listeners always remain active.
+        if (kIsSystemShellProcess) {
+            IOS18SyncPrefsMirror();
+
+            static int sSBRespringToken = 0;
+            notify_register_dispatch(kIOS18RespringNotify,
+                                     &sSBRespringToken,
+                                     dispatch_get_main_queue(),
+                                     ^(int token) {
+                (void)token;
+                IOS18TriggerCleanRespring();
+            });
+            static int sSBRefreshToken = 0;
+            notify_register_dispatch(kIOS18RefreshSBNotify,
+                                     &sSBRefreshToken,
+                                     dispatch_get_main_queue(),
+                                     ^(int token) {
+                (void)token;
+                IOS18PurgeSpringBoardIconCaches();
+            });
+            static int sSBResetSafeToken = 0;
+            notify_register_dispatch(kIOS18ResetSafeModeNotify,
+                                     &sSBResetSafeToken,
+                                     dispatch_get_main_queue(),
+                                     ^(int token) {
+                (void)token;
+                AGClearSafeModeState();
+                atomic_store_explicit(&kAGSafeModeActive, false, memory_order_relaxed);
+                AGLogInfo("Core", @"Safe Mode state cleared by user request.");
+            });
+
+            BOOL safeGuardEnabled = (initialMask & IOS18FeatSafeModeGuard) != 0;
+            BOOL enterSafeMode = AGBeginSpringBoardBoot(safeGuardEnabled ? true : false);
+            if (enterSafeMode) {
+                atomic_store_explicit(&kAGSafeModeActive, true, memory_order_relaxed);
+                IOS18UpdateRegistryForMask(initialMask, YES);
+                AGLogWarn("Core", @"Safe Mode activated after repeated unclean SpringBoard boots.");
+                return;
+            }
+
+            // One-shot settle callback (zero recurring timers) marks boot healthy after uptime threshold.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kAGSafeModeSettleSeconds * NSEC_PER_SEC),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                AGMarkSpringBoardBootHealthy();
+            });
+        } else if (AGIsSafeModeFlagPresent()) {
+            atomic_store_explicit(&kAGSafeModeActive, true, memory_order_relaxed);
+            IOS18UpdateRegistryForMask(initialMask, YES);
+            return;
+        }
+
+        // Register runtime preference, cache-release, and log-clear listeners so toggling
+        // features OFF and back ON recovers cleanly without requiring a reboot.
         static int sPrefsToken = 0;
         notify_register_dispatch(kIOS18PrefsChangedNotify,
                                  &sPrefsToken,
@@ -632,113 +803,59 @@ extern void AGInstallGlassSettings(void);
                                  ^(int token) {
             (void)token;
             if (kIsSystemShellProcess) IOS18SyncPrefsMirror();
-            atomic_store_explicit(&kIOS18FeatureMask, IOS18LoadFeatureMask(NO), memory_order_relaxed);
+            uint32_t nextMask = IOS18ComputeEffectiveMaskForProcess();
+            atomic_store_explicit(&kIOS18FeatureMask, nextMask, memory_order_relaxed);
+            BOOL safeActive = atomic_load_explicit(&kAGSafeModeActive, memory_order_relaxed);
+            IOS18UpdateRegistryForMask(nextMask, safeActive);
+            if (!safeActive && nextMask) {
+                IOS18EnsureHooksInstalledForMask(nextMask);
+            }
         });
 
+        static int sReleaseCacheToken = 0;
+        notify_register_dispatch(kIOS18ReleaseCachesNotify,
+                                 &sReleaseCacheToken,
+                                 dispatch_get_main_queue(),
+                                 ^(int token) {
+            (void)token;
+            if (kIsSystemShellProcess) IOS18ReleaseSpringBoardHomeCaches();
+            AGLogInfo("Performance", @"Released rebuildable UI caches on user request.");
+        });
+
+        static int sClearLogsToken = 0;
+        notify_register_dispatch(kIOS18ClearLogsNotify,
+                                 &sClearLogsToken,
+                                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                                 ^(int token) {
+            (void)token;
+            if (kIsSystemShellProcess) AGClearAllDiagnosticLogs();
+        });
+
+        // Event-driven memory pressure & power/thermal monitoring (zero polling timers).
+        AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
+            if (lowPower) {
+                AGLogInfo("Performance", @"Low Power Mode enabled (thermal=%u).", (unsigned)thermal);
+            } else if (thermal >= AGThermalSerious) {
+                AGLogWarn("Performance", @"Elevated thermal state detected (thermal=%u).", (unsigned)thermal);
+            }
+        });
+        AGInstallMemoryPressureMonitor(^(AGMemoryPressureLevel level) {
+            if (level >= AGMemPressureWarning && kIsSystemShellProcess) {
+                IOS18ReleaseSpringBoardHomeCaches();
+                AGLogInfo("Performance", @"Trimmed UI caches under memory pressure (level=%u).", (unsigned)level);
+            }
+        });
+
+        IOS18UpdateRegistryForMask(initialMask, NO);
         if (!initialMask) {
             return;
         }
 
-        // Let UIKit build its legacy keyboard for Spotlight. Leave feature
-        // flags and Solarium alone here so only the compatibility key changes.
-        BOOL searchCompat = kIsSpotlightProcess && (initialMask & IOS18FeatHomeSearchLibrary);
-        kSkipCompatDesign = kIsSystemShellProcess || (kIsSpotlightProcess && !searchCompat) ||
-                            kIsPosterProcess || (kIOS18ProcKind == IOS18ProcIconServicesAgent);
+        IOS18EnsureHooksInstalledForMask(initialMask);
 
-        if (!kIsSpotlightProcess) {
-            BOOL needFF = (initialMask & IOS18FeatGlobalCompat) != 0 ||
-                          ((kIsSystemShellProcess || kIsPosterProcess) && (initialMask & IOS18FeatLockPasscode)) ||
-                          (kIOS18ProcKind == IOS18ProcPhone && (initialMask & IOS18FeatAppPhone)) ||
-                          (kIOS18ProcKind == IOS18ProcSafari && (initialMask & IOS18FeatAppSafari)) ||
-                          (kIOS18ProcKind == IOS18ProcMusic && (initialMask & IOS18FeatAppMusic));
-            if (needFF) {
-                void *ffSym = dlsym(RTLD_DEFAULT, "_os_feature_enabled_impl");
-                if (ffSym) {
-                    MSHookFunction(ffSym,
-                                   (void *)hook_os_feature_enabled_impl,
-                                   (void **)&orig_os_feature_enabled_impl);
-                }
-            }
-            if (initialMask & IOS18FeatVisualEffects) {
-                %init(GlassVisualEffectHooks);
-            }
-        }
-
-        if (!kSkipCompatDesign && (initialMask & IOS18FeatGlobalCompat)) {
-            MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey,
-                           (void *)hook_CFBundleGetValueForInfoDictionaryKey,
-                           (void **)&orig_CFBundleGetValueForInfoDictionaryKey);
-            MSHookFunction((void *)CFBundleGetInfoDictionary,
-                           (void *)hook_CFBundleGetInfoDictionary,
-                           (void **)&orig_CFBundleGetInfoDictionary);
-            void *solSym = kIsSpotlightProcess ? NULL : dlsym(RTLD_DEFAULT, "_UISolariumEnabled");
-            if (solSym) {
-                MSHookFunction(solSym,
-                               (void *)hook_UISolariumEnabled,
-                               (void **)&orig_UISolariumEnabled);
-            }
-            %init(CompatBundleHooks);
-        }
-
-        switch (kIOS18ProcKind) {
-            case IOS18ProcSpringBoard: {
-                if (initialMask & IOS18FeatClassicSystemIcons) {
-                    IOS18SyncClassicIconsToSandboxMirror();
-                }
-                if (initialMask & IOS18FeatIconPipelineMask) {
-                    IOS18InitIconGlassOff();
-                }
-                if (initialMask & (IOS18FeatHomeDock | IOS18FeatHomeFolders |
-                                         IOS18FeatHomeSearchLibrary | IOS18FeatHomeWidgetsClock |
-                                         IOS18FeatClassicAppZoom | IOS18FeatIconPipelineMask)) {
-                    IOS18InitSpringBoardHome();
-                }
-                if (initialMask & IOS18FeatControlCenter) {
-                    IOS18InitControlCenter();
-                }
-                if (initialMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
-                    IOS18InitCoverSheetPoster();
-                }
-                if (initialMask & (IOS18FeatLockPasscode | IOS18FeatNotifPlayer)) {
-                    IOS18InitSpringBoardCoverSheet();
-                }
-                break;
-            }
-            case IOS18ProcSpotlight:
-                if (initialMask & IOS18FeatHomeSearchLibrary) IOS18InitSpotlightSearch();
-                if (initialMask & IOS18FeatIconPipelineMask) {
-                    IOS18InitIconGlassOff();
-                }
-                break;
-            case IOS18ProcPoster:
-                if (initialMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) {
-                    IOS18InitCoverSheetPoster();
-                }
-                break;
-            case IOS18ProcPhone:
-                if (initialMask & IOS18FeatAppPhone) IOS18InitPhoneClassic();
-                break;
-            case IOS18ProcCalculator:
-                if (initialMask & IOS18FeatAppCalculator) IOS18InitCalculatorClassic();
-                break;
-            case IOS18ProcSafari:
-                if (initialMask & IOS18FeatAppSafari) IOS18InitSafariClassic();
-                break;
-            case IOS18ProcMusic:
-                if (initialMask & IOS18FeatAppMusic) IOS18InitMusicClassic();
-                break;
-            default:
-                if ((initialMask & (IOS18FeatLockClockActions | IOS18FeatPosterEditor)) &&
-                    (NSClassFromString(@"PREditorRootViewController") != nil ||
-                     NSClassFromString(@"CSProminentTimeView") != nil)) {
-                    IOS18InitCoverSheetPoster();
-                }
-                break;
-        }
-
-        if (initialMask & IOS18FeatDebugLog) {
-            IOS18DebugLog([NSString stringWithFormat:@"v0.1.1 loaded in %@ (pid=%d, kind=%u, mask=0x%06x)",
-                           procName, getpid(), (unsigned)kIOS18ProcKind, initialMask]);
-        }
+        AGLogInfo("Core", @"Initialization completed (version=%@, proc=%@, pid=%d, iOS=%s [%s], tier=%s, mask=0x%06x).",
+                  kAGPackageVersionString, procName, (int)getpid(),
+                  sysInfo->versionString, sysInfo->build,
+                  AGSystemSupportTierName(sysInfo->tier), initialMask);
     }
 }

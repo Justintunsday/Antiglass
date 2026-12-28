@@ -300,7 +300,107 @@
 			<string>Music: Docked MiniPlayer</string>
 		</dict>
 
-		<!-- 6. Advanced & Diagnostics -->
+		<!-- 6. Compatibility -->
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Compatibility</string>
+			<key>footerText</key>
+			<string>Supported range is iOS 26.0 through iOS 27.0.1. Safe Mode suspends hooks automatically after repeated unclean SpringBoard boots.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>autoAdaptation</string>
+			<key>label</key>
+			<string>Automatic Adaptation</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>safeModeEnabled</string>
+			<key>label</key>
+			<string>Safe Mode Protection</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>showCompatibilityReport</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Compatibility Report</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>clearSafeMode</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Clear Safe Mode State</string>
+		</dict>
+
+		<!-- 7. Performance -->
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Performance</string>
+			<key>footerText</key>
+			<string>Adaptive Cache Budget scales icon cache memory by device RAM and process role. Follow Low Power Mode reduces non-critical rendering work when battery saver is active.</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>selectPerformanceProfile</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Performance Profile</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>followLowPowerMode</string>
+			<key>label</key>
+			<string>Follow Low Power Mode</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>adaptiveCacheBudget</string>
+			<key>label</key>
+			<string>Adaptive Cache Budget</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>releaseUnusedCaches</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Release Unused Caches</string>
+		</dict>
+
+		<!-- 8. Advanced & Diagnostics -->
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
@@ -333,15 +433,39 @@
 			<key>label</key>
 			<string>Diagnostic Logging</string>
 		</dict>
+		<dict>
+			<key>action</key>
+			<string>exportDiagnosticReport</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Export Diagnostic Report</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>clearDiagnosticLogs</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Clear Diagnostic Logs</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetCompatibilitySettings</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>Reset Compatibility Settings</string>
+		</dict>
 
-		<!-- 7. Actions -->
+		<!-- 9. Maintenance -->
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>Maintenance</string>
 			<key>footerText</key>
-			<string>antiglass v0.1.1 Beta 1 · iOS 18.5 appearance on iOS 26.6.2</string>
+			<string>antiglass v0.1.2 Beta · iOS 18.5 appearance on iOS 26.0–27.0.1</string>
 		</dict>
 		<dict>
 			<key>action</key>
