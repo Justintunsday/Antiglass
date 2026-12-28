@@ -94,6 +94,10 @@ jobs:
             local arch=iphoneos-arm64e
             if [ "$tag" = rootless ]; then
               root="$root/var/jb"
+              if [ -e "$root/var/jb" ]; then
+                echo "ERROR: Rootless package contains a duplicate /var/jb prefix"
+                exit 1
+              fi
               arch=iphoneos-arm64
             fi
             local metadata="$RUNNER_TEMP/check-$tag/control"

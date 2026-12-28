@@ -21,11 +21,13 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 include $(THEOS_MAKE_PATH)/library.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk
 
+# Theos applies the scheme prefix to the entire staging tree at package time.
+# Keep these plists beside the other unprefixed Library files until then.
 after-stage::
-	mkdir -p $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/MobileSubstrate/DynamicLibraries
-	cp IOS18ClassicIcons.plist $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/MobileSubstrate/DynamicLibraries/IOS18ClassicIcons.plist
-	mkdir -p $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/PreferenceLoader/Preferences
-	cp prefs/entry.plist $(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/PreferenceLoader/Preferences/AntiglassPrefs.plist
+	mkdir -p $(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries
+	cp IOS18ClassicIcons.plist $(THEOS_STAGING_DIR)/Library/MobileSubstrate/DynamicLibraries/IOS18ClassicIcons.plist
+	mkdir -p $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences
+	cp prefs/entry.plist $(THEOS_STAGING_DIR)/Library/PreferenceLoader/Preferences/AntiglassPrefs.plist
 
 # Keep the native panel in sync with PreferenceLoader without reading jailbreak paths at runtime.
 before-all::
