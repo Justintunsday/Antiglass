@@ -1,14 +1,17 @@
 #pragma once
 
-// Prefs.h — Shared zero-overhead bitmask preferences for antiglass
+// Prefs.h — Shared zero-overhead bitmask & unified validated preferences for antiglass.
 // Pure Foundation + POSIX (zero UIKit / zero libsubstrate — safe in iconservicesagent,
 // IOS18ClassicUI, and AntiglassPrefs.bundle).
 
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <sys/stat.h>
 #import <unistd.h>
 #import <stdint.h>
+#import <errno.h>
 #import <notify.h>
+#import "Performance/AGPerformanceProfile.h"
 
 #define kIOS18PrefsDomain        @"com.ios18spec.classicui"
 #define kIOS18PrefsCanonicalPath @"/var/mobile/Library/Preferences/com.ios18spec.classicui.plist"
@@ -20,30 +23,37 @@
 #define kIOS18PurgeNotify            "com.ios18spec.classicui.purgeIcons"
 #define kIOS18RefreshSBNotify        "com.ios18spec.classicui.refreshSpringBoard"
 #define kIOS18RespringNotify         "com.ios18spec.classicui.respring"
+#define kIOS18ReleaseCachesNotify    "com.ios18spec.classicui.releaseCaches"
+#define kIOS18ClearLogsNotify        "com.ios18spec.classicui.clearLogs"
+#define kIOS18ResetSafeModeNotify    "com.ios18spec.classicui.resetSafeMode"
 
 typedef NS_OPTIONS(uint32_t, IOS18FeatureMask) {
     IOS18FeatNone               = 0,
     IOS18FeatGlobalCompat       = (1u << 0),  // UIDesignRequiresCompatibility + Solarium flags
     IOS18FeatVisualEffects      = (1u << 1),  // UIVisualEffectView UIGlassEffect -> UIBlurEffect
-    IOS18FeatClassicSystemIcons = (1u << 2),  // 40 classic Light/Dark system app icons
+    IOS18FeatClassicSystemIcons = (1u << 2),  // Classic Light/Dark system app icons
     IOS18FeatThirdPartyDeGlass  = (1u << 3),  // .iconstack flat CSI + static bevel strip + legacy de-glass
     IOS18FeatClassicIconGeom    = (1u << 4),  // 0.225 continuous corners + Settings colored menu icons / SF Symbols
-    IOS18FeatHomeDock           = (1u << 5),  // Dock frosted capsule, 60pt 22F76 grid & edge page
+    IOS18FeatHomeDock           = (1u << 5),  // Dock frosted capsule, classic grid & edge page
     IOS18FeatHomeFolders        = (1u << 6),  // Classic folder background & crossfade transitions
     IOS18FeatHomeSearchLibrary  = (1u << 7),  // Search pill, App Library pods/search, Edit buttons & menus
     IOS18FeatHomeWidgetsClock   = (1u << 8),  // Widgets glass removal & classic live Clock dial
     IOS18FeatClassicAppZoom     = (1u << 9),  // Classic app launch/close zoom (disable Genie)
-    IOS18FeatLockClockActions   = (1u << 10), // Lock Screen clock metrics, 50pt quick actions & cover glass off
+    IOS18FeatLockClockActions   = (1u << 10), // Lock Screen clock metrics, quick actions & cover glass off
     IOS18FeatLockPasscode       = (1u << 11), // Passcode frosted blur background & classic keypad
     IOS18FeatNotifPlayer        = (1u << 12), // Notification platters & Lock Screen media player
     IOS18FeatControlCenter      = (1u << 13), // Control Center materials, sliders & media session
     IOS18FeatPosterEditor       = (1u << 14), // PosterBoard editor glass picker & layout restoration
-    IOS18FeatAppPhone           = (1u << 15), // Phone 5-tab layout & 75pt keypad
+    IOS18FeatAppPhone           = (1u << 15), // Phone 5-tab layout & classic keypad
     IOS18FeatAppCalculator      = (1u << 16), // Calculator flat matte buttons (Basic & Scientific)
     IOS18FeatAppSafari          = (1u << 17), // Safari status bar, bottom chrome & System Blue icons
     IOS18FeatAppMusic           = (1u << 18), // Apple Music docked mini-player, buttons & avatar
     IOS18FeatLegacyBlur         = (1u << 19), // Fixed-light recipe-19 blur (default OFF)
     IOS18FeatDebugLog           = (1u << 20), // Opt-in diagnostic disk logging (default OFF)
+    IOS18FeatAutoAdaptation     = (1u << 21), // Adaptive device & layout metrics (default ON)
+    IOS18FeatSafeModeGuard      = (1u << 22), // Crash-loop safe mode protection (default ON)
+    IOS18FeatFollowLowPower     = (1u << 23), // Reduce non-critical work in Low Power Mode (default ON)
+    IOS18FeatAdaptiveCache      = (1u << 24), // Adaptive cross-process cache budgets (default ON)
 };
 
 enum : uint32_t {
@@ -69,7 +79,11 @@ enum : uint32_t {
         IOS18FeatAppPhone |
         IOS18FeatAppCalculator |
         IOS18FeatAppSafari |
-        IOS18FeatAppMusic,
+        IOS18FeatAppMusic |
+        IOS18FeatAutoAdaptation |
+        IOS18FeatSafeModeGuard |
+        IOS18FeatFollowLowPower |
+        IOS18FeatAdaptiveCache,
 };
 
 static inline BOOL IOS18PrefsFlagFileExists(const char *key) {
@@ -88,18 +102,171 @@ static inline BOOL IOS18PrefsBool(NSDictionary *dict, NSString *key, BOOL defaul
     return defaultVal;
 }
 
+static inline NSInteger IOS18PrefsInteger(NSDictionary *dict, NSString *key, NSInteger defaultVal) {
+    if (!dict) return defaultVal;
+    id v = dict[key];
+    if (!v || v == [NSNull null]) return defaultVal;
+    if ([v respondsToSelector:@selector(integerValue)]) return [v integerValue];
+    return defaultVal;
+}
+
+static inline AGPerformanceProfile IOS18PrefsPerformanceProfile(NSDictionary *dict) {
+    return AGClampPerformanceProfile((int32_t)IOS18PrefsInteger(dict, @"performanceProfile", AGPerfProfileAutomatic));
+}
+
+static inline BOOL IOS18BundleIsExcluded(NSDictionary *dict, NSString *bundleID) {
+    if (!dict || !bundleID.length) return NO;
+    id raw = dict[@"excludedBundleIDs"];
+    if ([raw isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)raw) {
+            if ([item isKindOfClass:[NSString class]] &&
+                [(NSString *)item caseInsensitiveCompare:bundleID] == NSOrderedSame) {
+                return YES;
+            }
+        }
+    } else if ([raw isKindOfClass:[NSString class]] && ((NSString *)raw).length > 0) {
+        NSCharacterSet *seps = [NSCharacterSet characterSetWithCharactersInString:@",\n; "];
+        for (NSString *part in [(NSString *)raw componentsSeparatedByCharactersInSet:seps]) {
+            if (part.length && [part caseInsensitiveCompare:bundleID] == NSOrderedSame) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+// Safely parse a plist file ensuring the root object is a valid NSDictionary.
+static inline NSDictionary *IOS18ReadPlistDictionarySafe(NSString *path, BOOL *outCorrupt) {
+    if (outCorrupt) *outCorrupt = NO;
+    if (!path.length || access(path.fileSystemRepresentation, R_OK) != 0) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length) {
+        if (outCorrupt) *outCorrupt = YES;
+        return nil;
+    }
+    NSError *err = nil;
+    id obj = [NSPropertyListSerialization propertyListWithData:data
+                                                       options:NSPropertyListImmutable
+                                                        format:NULL
+                                                         error:&err];
+    if (!obj || err || ![obj isKindOfClass:[NSDictionary class]]) {
+        if (outCorrupt) *outCorrupt = YES;
+        return nil;
+    }
+    return (NSDictionary *)obj;
+}
+
 // Keep both settings panels on the same binary encoding. Writing the same
 // bytes to both files also lets SpringBoard skip an unchanged mirror by stat.
 static inline NSData *IOS18SerializePrefs(NSDictionary *dict) {
-    if (!dict) return nil;
+    if (!dict || ![dict isKindOfClass:[NSDictionary class]]) return nil;
     return [NSPropertyListSerialization dataWithPropertyList:dict
                                                      format:NSPropertyListBinaryFormat_v1_0
                                                     options:0 error:nil];
 }
 
 static inline BOOL IOS18WritePrefsMirror(NSData *data, NSString *path) {
-    if (!data.length || ![data writeToFile:path atomically:YES]) return NO;
+    if (!data.length || !path.length || ![data writeToFile:path atomically:YES]) return NO;
     return chmod(path.fileSystemRepresentation, 0644) == 0;
+}
+
+// Unified validated loader shared by SettingsPanel, AntiglassRootListController, and runtime readers.
+// Falls back to mirror if canonical is absent or corrupt, never crashes on malformed plists.
+static inline NSMutableDictionary<NSString *, id> *IOS18LoadValidatedPrefsAtPaths(NSString *canonical,
+                                                                                  NSString *mirror,
+                                                                                  BOOL *outCanonicalCorrupt) {
+    BOOL corrupt = NO;
+    NSDictionary *disk = IOS18ReadPlistDictionarySafe(canonical, &corrupt);
+    if (outCanonicalCorrupt) *outCanonicalCorrupt = corrupt;
+    if (!disk) {
+        BOOL mirrorCorrupt = NO;
+        disk = IOS18ReadPlistDictionarySafe(mirror, &mirrorCorrupt);
+    }
+    return disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
+}
+
+static inline NSMutableDictionary<NSString *, id> *IOS18LoadValidatedPrefs(BOOL *outCanonicalCorrupt) {
+    return IOS18LoadValidatedPrefsAtPaths(kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath, outCanonicalCorrupt);
+}
+
+// Unified validated saver shared by BOTH settings panels.
+// Checks canonical write, mirror consistency, and optional CFPreferences sync.
+// Returns YES only if durable storage actually succeeded without creating a divergent mirror.
+static inline BOOL IOS18SaveValidatedPrefsAtPaths(NSDictionary *dict,
+                                                  NSString *canonical,
+                                                  NSString *mirror,
+                                                  BOOL syncCFPrefs) {
+    NSData *data = IOS18SerializePrefs(dict);
+    if (!data.length) return NO;
+
+    BOOL canonicalSaved = NO;
+    if (canonical.length) {
+        canonicalSaved = [data writeToFile:canonical atomically:YES];
+        if (canonicalSaved) {
+            chmod(canonical.fileSystemRepresentation, 0644);
+        }
+    }
+
+    // Never allow a mirror-only save to silently diverge from an existing readable canonical plist.
+    BOOL canonicalExistsAndValid = NO;
+    if (!canonicalSaved && canonical.length && access(canonical.fileSystemRepresentation, F_OK) == 0) {
+        BOOL corrupt = NO;
+        NSDictionary *existing = IOS18ReadPlistDictionarySafe(canonical, &corrupt);
+        canonicalExistsAndValid = (existing != nil && !corrupt);
+    }
+
+    if (canonicalSaved && syncCFPrefs) {
+        CFPreferencesSetMultiple((__bridge CFDictionaryRef)dict,
+                                 NULL,
+                                 (__bridge CFStringRef)kIOS18PrefsDomain,
+                                 kCFPreferencesCurrentUser,
+                                 kCFPreferencesAnyHost);
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kIOS18PrefsDomain);
+    }
+
+    BOOL mirrored = NO;
+    if (mirror.length && (canonicalSaved || !canonicalExistsAndValid)) {
+        mirrored = IOS18WritePrefsMirror(data, mirror);
+    }
+
+    return canonicalSaved || (mirrored && !canonicalExistsAndValid);
+}
+
+static inline BOOL IOS18SaveValidatedPrefs(NSDictionary *dict, BOOL syncCFPrefs) {
+    return IOS18SaveValidatedPrefsAtPaths(dict, kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath, syncCFPrefs);
+}
+
+// Unified validated reset shared by both settings panels.
+static inline BOOL IOS18ResetValidatedPrefsAtPaths(NSString *canonical,
+                                                   NSString *mirror,
+                                                   BOOL syncCFPrefs) {
+    if (syncCFPrefs) {
+        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:kIOS18PrefsDomain];
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kIOS18PrefsDomain);
+    }
+
+    BOOL canonicalOK = YES;
+    if (canonical.length && access(canonical.fileSystemRepresentation, F_OK) == 0) {
+        if (unlink(canonical.fileSystemRepresentation) != 0 && errno != ENOENT) {
+            // Fallback: overwrite with empty plist if directory denies unlink.
+            NSData *empty = IOS18SerializePrefs(@{});
+            canonicalOK = empty.length && [empty writeToFile:canonical atomically:YES];
+            if (canonicalOK) chmod(canonical.fileSystemRepresentation, 0644);
+        }
+    }
+
+    BOOL mirrorOK = YES;
+    if (mirror.length && access(mirror.fileSystemRepresentation, F_OK) == 0) {
+        if (unlink(mirror.fileSystemRepresentation) != 0 && errno != ENOENT) {
+            NSData *empty = IOS18SerializePrefs(@{});
+            mirrorOK = IOS18WritePrefsMirror(empty, mirror);
+        }
+    }
+    return canonicalOK && mirrorOK;
+}
+
+static inline BOOL IOS18ResetValidatedPrefs(BOOL syncCFPrefs) {
+    return IOS18ResetValidatedPrefsAtPaths(kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath, syncCFPrefs);
 }
 
 // SpringBoard can repair a missing mirror, including legacy XML preferences.
@@ -113,9 +280,14 @@ static inline void IOS18SyncPrefsMirrorAtPaths(NSString *source, NSString *desti
          (mirror.st_mtimespec.tv_sec == primary.st_mtimespec.tv_sec &&
           mirror.st_mtimespec.tv_nsec >= primary.st_mtimespec.tv_nsec))) return;
 
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:source];
+    BOOL corrupt = NO;
+    NSDictionary *dict = IOS18ReadPlistDictionarySafe(source, &corrupt);
     if (!dict) return;
-    if (exists && [dict isEqual:[NSDictionary dictionaryWithContentsOfFile:destination]]) return;
+    if (exists) {
+        BOOL mirrorCorrupt = NO;
+        NSDictionary *existingMirror = IOS18ReadPlistDictionarySafe(destination, &mirrorCorrupt);
+        if (!mirrorCorrupt && [dict isEqual:existingMirror]) return;
+    }
     IOS18WritePrefsMirror(IOS18SerializePrefs(dict), destination);
 }
 
@@ -160,17 +332,11 @@ static inline void IOS18RefreshIconCaches(void) {
     notify_post(kIOS18RefreshSBNotify);
 }
 
-// The UI constructor checks the disable file before touching any settings
-// or installing callbacks. Do not repeat that file lookup on its first load.
-static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
-    NSDictionary *dict = nil;
-    if (access(kIOS18PrefsCanonicalPath.fileSystemRepresentation, R_OK) == 0) {
-        dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsCanonicalPath];
-    }
-    if (!dict && access(kIOS18PrefsMirrorPath.fileSystemRepresentation, R_OK) == 0) {
-        dict = [NSDictionary dictionaryWithContentsOfFile:kIOS18PrefsMirrorPath];
-    }
+static inline void IOS18ReleaseUnusedCaches(void) {
+    notify_post(kIOS18ReleaseCachesNotify);
+}
 
+static inline uint32_t IOS18MaskFromPrefsDictionary(NSDictionary *dict, BOOL iconsOnly) {
     if (!IOS18PrefsBool(dict, @"enabled", YES)) return IOS18FeatNone;
 
     uint32_t m = IOS18IconPreferences(dict);
@@ -178,6 +344,9 @@ static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
         (IOS18PrefsFlagFileExists("debug") || IOS18PrefsFlagFileExists("debugis"))) {
         m |= IOS18FeatDebugLog;
     }
+    if (IOS18PrefsBool(dict, @"followLowPowerMode", YES))  m |= IOS18FeatFollowLowPower;
+    if (IOS18PrefsBool(dict, @"adaptiveCacheBudget", YES)) m |= IOS18FeatAdaptiveCache;
+
     // The headless library never consults app, shell or blur preferences.
     if (iconsOnly) return m;
 
@@ -197,10 +366,19 @@ static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
     if (IOS18PrefsBool(dict, @"appCalculator", YES))             m |= IOS18FeatAppCalculator;
     if (IOS18PrefsBool(dict, @"appSafari", YES))                 m |= IOS18FeatAppSafari;
     if (IOS18PrefsBool(dict, @"appMusic", YES))                  m |= IOS18FeatAppMusic;
+    if (IOS18PrefsBool(dict, @"autoAdaptation", YES))            m |= IOS18FeatAutoAdaptation;
+    if (IOS18PrefsBool(dict, @"safeModeEnabled", YES))           m |= IOS18FeatSafeModeGuard;
     if (IOS18PrefsBool(dict, @"legacyBlur", NO) || IOS18PrefsFlagFileExists("legacyblur")) {
         m |= IOS18FeatLegacyBlur;
     }
     return m;
+}
+
+// The UI constructor checks the disable file before touching any settings
+// or installing callbacks. Do not repeat that file lookup on its first load.
+static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
+    NSDictionary *dict = IOS18LoadValidatedPrefs(NULL);
+    return IOS18MaskFromPrefsDictionary(dict, iconsOnly);
 }
 
 static inline uint32_t IOS18LoadFeatureMask(BOOL iconsOnly) {
