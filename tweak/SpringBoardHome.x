@@ -9,6 +9,7 @@
 //
 
 #import "Common.h"
+#import <os/lock.h>
 
 @interface SBIconView : UIView
 + (UIView *)componentBackgroundView;
@@ -309,30 +310,34 @@ static UIButtonConfiguration *IOS18PlainButtonConfigFrom(UIButtonConfiguration *
 
 static CGFloat IOS18DockRadius(UIView *bg) {
     UIWindow *window = bg.window;
-    UIScreen *screen = window.windowScene.screen;
+    UIScreen *screen = AGScreenForView(bg);
     CGFloat original = bg.layer.cornerRadius;
-    CGFloat maxHalf = (bg.bounds.size.height > 2.0) ? (bg.bounds.size.height * 0.5) : 49.0;
-    CGFloat radius = (isfinite(original) && original > 8.0) ? MIN(maxHalf, original) : 0.0;
-    if (radius <= 0.0 && window && screen &&
-        bg.bounds.size.width >= 2.0 * bg.bounds.size.height &&
-        bg.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
-        [screen respondsToSelector:@selector(_displayCornerRadius)]) {
+    CGFloat displayCorner = 0.0;
+    CGFloat left = -1.0, right = -1.0, bottom = -1.0;
+    BOOL isPortraitPhone = NO;
+    CGFloat scale = AGDisplayScaleForView(bg);
+
+    if (window && screen &&
+        bg.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         CGRect display = screen.coordinateSpace.bounds;
+        isPortraitPhone = (display.size.width < display.size.height);
         CGRect rect = [bg convertRect:bg.bounds toCoordinateSpace:screen.coordinateSpace];
-        CGFloat left = CGRectGetMinX(rect) - CGRectGetMinX(display);
-        CGFloat right = CGRectGetMaxX(display) - CGRectGetMaxX(rect);
-        CGFloat bottom = CGRectGetMaxY(display) - CGRectGetMaxY(rect);
-        CGFloat outer = [(id<IOS18DisplayGeometry>)screen _displayCornerRadius];
-        if (display.size.width < display.size.height && isfinite(outer) && outer > 0.0 &&
-            left >= 0.0 && right >= 0.0 && bottom >= 0.0 && fabs(left - right) <= 1.0 &&
-            left <= 40.0 && outer > bottom) {
-            CGFloat inset = ((left + right) * 0.5 + bottom) * 0.5;
-            CGFloat optAdj = (outer >= 44.0) ? -2.0 : 0.0;
-            radius = MIN(maxHalf, round((outer - inset + optAdj) * screen.scale) / screen.scale);
+        left = CGRectGetMinX(rect) - CGRectGetMinX(display);
+        right = CGRectGetMaxX(display) - CGRectGetMaxX(rect);
+        bottom = CGRectGetMaxY(display) - CGRectGetMaxY(rect);
+        if ([screen respondsToSelector:@selector(_displayCornerRadius)]) {
+            displayCorner = [(id<IOS18DisplayGeometry>)screen _displayCornerRadius];
         }
     }
-    if (!isfinite(radius) || radius <= 0.0) radius = MIN(maxHalf, 41.0);
-    return radius;
+    return (CGFloat)AGComputeDockCornerRadius(bg.bounds.size.width,
+                                              bg.bounds.size.height,
+                                              original,
+                                              displayCorner,
+                                              left,
+                                              right,
+                                              bottom,
+                                              scale,
+                                              isPortraitPhone ? true : false);
 }
 
 static void IOS18ApplyClassicFrostedContainer(UIView *bgView, BOOL isPill) {
@@ -453,17 +458,23 @@ static UIBezierPath *IOS18IconContour(CGRect bounds) {
     return path;
 }
 
+static NSMutableDictionary<NSString *, UIImage *> *sClockCache = nil;
+static os_unfair_lock sClockCacheLock = OS_UNFAIR_LOCK_INIT;
+
+void IOS18ReleaseSpringBoardHomeCaches(void) {
+    os_unfair_lock_lock(&sClockCacheLock);
+    [sClockCache removeAllObjects];
+    os_unfair_lock_unlock(&sClockCacheLock);
+}
+
 static UIImage *IOS18ClassicClockFaceImage(CGSize size, CGFloat scale, BOOL dark) {
     if (size.width < 16.0 || size.height < 16.0) size = CGSizeMake(60.0, 60.0);
     if (scale < 1.0) scale = 3.0;
-    static NSMutableDictionary<NSString *, UIImage *> *sClockCache = nil;
-    static dispatch_once_t onceClock;
-    dispatch_once(&onceClock, ^{ sClockCache = [NSMutableDictionary dictionary]; });
     NSString *key = [NSString stringWithFormat:@"%.0fx%.0f_%.0f_%d", size.width, size.height, scale, (int)dark];
-    @synchronized(sClockCache) {
-        UIImage *cached = sClockCache[key];
-        if (cached) return cached;
-    }
+    os_unfair_lock_lock(&sClockCacheLock);
+    UIImage *cached = sClockCache[key];
+    os_unfair_lock_unlock(&sClockCacheLock);
+    if (cached) return cached;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.scale = scale;
     fmt.opaque = NO;
@@ -512,44 +523,47 @@ static UIImage *IOS18ClassicClockFaceImage(CGSize size, CGFloat scale, BOOL dark
         }
     }];
     if (img) {
-        @synchronized(sClockCache) { sClockCache[key] = img; }
+        os_unfair_lock_lock(&sClockCacheLock);
+        if (!sClockCache) sClockCache = [NSMutableDictionary dictionaryWithCapacity:8];
+        if (sClockCache.count >= 16) [sClockCache removeAllObjects];
+        sClockCache[key] = img;
+        os_unfair_lock_unlock(&sClockCacheLock);
     }
     return img;
 }
 
 // ============================================================================
-// 22F76 60pt Regular Grid & Dock Layout Geometry (393x852 @3x)
+// 22F76 60pt Regular Grid & Dock Layout Geometry
 // ============================================================================
-static BOOL IOS18RegularGrid21 = NO;
-static const CGFloat IOS18GridIconSide = 60.0;
-static const CGFloat IOS18GridInset = 31.0;
+static _Atomic(bool) IOS18RegularGrid21 = false;
+static const CGFloat IOS18GridIconSide = (CGFloat)kAGDesignClassicGridIconSide;
+static const CGFloat IOS18GridInset = (CGFloat)kAGDesignClassicGridSideInset;
 
 static BOOL IOS18ScreenHas26DockBloat(unsigned long long screenType) {
     return (screenType <= 30) && (((1ULL << screenType) & 0x7e651400ULL) != 0);
 }
 
 static CGFloat IOS18Compute26ExtraDockPad(CGFloat iconHeight, CGFloat scale) {
-    if (iconHeight < 48.0 || iconHeight > 90.0) return 0.0;
-    if (scale < 1.0) scale = 3.0;
-    return round(iconHeight * 0.1 * scale) / scale;
+    return (CGFloat)AGComputeDockExtraPad(iconHeight, scale);
 }
 
 static struct IOS18IconImageInfo IOS18NormalizeIconImageInfo(struct IOS18IconImageInfo info) {
     if (IOS18FeatOn(IOS18FeatHomeDock | IOS18FeatClassicIconGeom) &&
         info.size.width >= 40.0 && info.size.width <= 90.0 &&
         fabs(info.size.width - info.size.height) < 0.5) {
-        if (IOS18FeatOn(IOS18FeatHomeDock) && IOS18RegularGrid21 && fabs(info.size.width - 64.0) < 0.01) {
+        if (IOS18FeatOn(IOS18FeatHomeDock) && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
+            fabs(info.size.width - 64.0) < 0.01) {
             info.size = CGSizeMake(IOS18GridIconSide, IOS18GridIconSide);
         }
         if (IOS18FeatOn(IOS18FeatClassicIconGeom)) {
-            info.continuousCornerRadius = info.size.width * 0.225;
+            info.continuousCornerRadius = info.size.width * kAGDesignClassicIconCornerRatio;
         }
     }
     return info;
 }
 
 static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
-    if (IOS18FeatOn(IOS18FeatHomeDock) && IOS18RegularGrid21 &&
+    if (IOS18FeatOn(IOS18FeatHomeDock) && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
         fabs(insets.left * 3.0 - 85.0) < 0.01 &&
         fabs(insets.right * 3.0 - 85.0) < 0.01) {
         insets.left = insets.right = IOS18GridInset;
@@ -719,7 +733,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 %hook SBHDefaultIconListLayoutProvider
 - (void)configureRootFolderConfiguration:(id)config forScreenType:(unsigned long long)screenType layoutOptions:(unsigned long long)options {
     if (IOS18FeatOn(IOS18FeatHomeDock) && screenType == 21) {
-        IOS18RegularGrid21 = (options & 0x18) == 0;
+        atomic_store_explicit(&IOS18RegularGrid21, (options & 0x18) == 0, memory_order_relaxed);
     }
     %orig(config, screenType, options);
     if (!IOS18FeatOn(IOS18FeatHomeDock) || !config || !IOS18ScreenHas26DockBloat(screenType)) return;
@@ -733,7 +747,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     if ((options & 0x18) != 0) {
         iconH = (screenType == 21 || screenType == 20 || screenType == 24 || screenType == 25) ? 75.0 : 76.0;
     }
-    CGFloat scale = [NSThread isMainThread] ? UIScreen.mainScreen.scale : 3.0;
+    CGFloat scale = AGDisplayScaleForView(nil);
     CGFloat extra = IOS18Compute26ExtraDockPad(iconH, scale);
     double targetH = origH - 2.0 * extra;
     if (screenType == 21 && !(options & 0x18)) {
@@ -759,7 +773,8 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     struct IOS18IconImageInfo info = [cfg iconImageInfo];
     CGFloat extra = IOS18Compute26ExtraDockPad(info.size.height, info.scale);
     UIEdgeInsets ins = [cfg portraitLayoutInsets];
-    if (st == 21 && IOS18RegularGrid21 && fabs(info.size.width - IOS18GridIconSide) < 0.01) {
+    if (st == 21 && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
+        fabs(info.size.width - IOS18GridIconSide) < 0.01) {
         ins.left = ins.right = IOS18GridInset;
         [cfg setPortraitLayoutInsets:ins];
         return layout;
@@ -1473,9 +1488,11 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 %end // SpringBoardHomeClassic
 
 void IOS18InitIconGlassOff(void) {
-    %init(IconGlassOff);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ %init(IconGlassOff); });
 }
 
 void IOS18InitSpringBoardHome(void) {
-    %init(SpringBoardHomeClassic);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ %init(SpringBoardHomeClassic); });
 }

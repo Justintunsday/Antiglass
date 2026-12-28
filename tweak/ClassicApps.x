@@ -35,20 +35,8 @@
 // ============================================================================
 static NSUInteger IOS18FixPHScreenSize(NSUInteger orig) {
     if (orig != 0) return orig;
-    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return orig;
-    UIScreen *scr = UIScreen.mainScreen;
-    if (!scr) return orig;
-    CGFloat maxPx = MAX(scr.nativeBounds.size.width, scr.nativeBounds.size.height);
-    CGFloat maxPt = MAX(scr.bounds.size.width, scr.bounds.size.height);
-    if (fabs(maxPx - 2556.0) < 16.0 || fabs(maxPx - 2622.0) < 16.0 ||
-        (maxPt >= 850.0 && maxPt <= 880.0)) {
-        return 12;
-    }
-    if (fabs(maxPx - 2796.0) < 16.0 || fabs(maxPx - 2868.0) < 16.0 ||
-        (maxPt >= 920.0 && maxPt <= 970.0)) {
-        return 14;
-    }
-    return orig;
+    AGDeviceMetrics m = AGCurrentDeviceMetricsForView(nil);
+    return (NSUInteger)AGComputePhoneScreenSizeFallback(&m, (uint64_t)orig);
 }
 
 %group PhoneClassic
@@ -80,19 +68,17 @@ static NSUInteger IOS18FixPHScreenSize(NSUInteger orig) {
 + (BOOL)isUsingClearGlass { return IOS18FeatOn(IOS18FeatAppPhone) ? NO : %orig; }
 + (double)outerCircleDiameter {
     double orig = %orig;
-    if (IOS18FeatOn(IOS18FeatAppPhone) && orig < 70.0 &&
-        UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
-        CGFloat maxPt = MAX(UIScreen.mainScreen.bounds.size.width, UIScreen.mainScreen.bounds.size.height);
-        if (maxPt >= 840.0) return 75.0;
+    if (IOS18FeatOn(IOS18FeatAppPhone) && orig < 70.0) {
+        AGDeviceMetrics m = AGCurrentDeviceMetricsForView(nil);
+        return AGComputePhoneKeypadMetrics(&m, orig, 0.0, 0.0).outerCircleDiameter;
     }
     return orig;
 }
 + (double)verticalPadding {
     double orig = %orig;
-    if (IOS18FeatOn(IOS18FeatAppPhone) && orig < 5.0 &&
-        UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
-        CGFloat maxPt = MAX(UIScreen.mainScreen.bounds.size.width, UIScreen.mainScreen.bounds.size.height);
-        if (maxPt >= 840.0) return 7.5;
+    if (IOS18FeatOn(IOS18FeatAppPhone) && orig < 5.0) {
+        AGDeviceMetrics m = AGCurrentDeviceMetricsForView(nil);
+        return AGComputePhoneKeypadMetrics(&m, 0.0, 0.0, orig).verticalPadding;
     }
     return orig;
 }
@@ -111,7 +97,8 @@ static NSUInteger IOS18FixPHScreenSize(NSUInteger orig) {
         }
         UIUserInterfaceStyle style = UITraitCollection.currentTraitCollection.userInterfaceStyle;
         if (style == UIUserInterfaceStyleUnspecified) {
-            style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+            UIScreen *scr = AGScreenForView(nil);
+            style = scr ? scr.traitCollection.userInterfaceStyle : UIUserInterfaceStyleLight;
         }
         return (style == UIUserInterfaceStyleDark) ? 0.20 : 0.10;
     }
@@ -124,10 +111,9 @@ static NSUInteger IOS18FixPHScreenSize(NSUInteger orig) {
 + (BOOL)isUsingClearGlass { return IOS18FeatOn(IOS18FeatAppPhone) ? NO : %orig; }
 + (double)horizontalPadding {
     double orig = %orig;
-    if (IOS18FeatOn(IOS18FeatAppPhone) && orig < 5.0 &&
-        UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
-        CGFloat maxPt = MAX(UIScreen.mainScreen.bounds.size.width, UIScreen.mainScreen.bounds.size.height);
-        if (maxPt >= 840.0) return 13.6;
+    if (IOS18FeatOn(IOS18FeatAppPhone) && orig < 5.0) {
+        AGDeviceMetrics m = AGCurrentDeviceMetricsForView(nil);
+        return AGComputePhoneKeypadMetrics(&m, 0.0, orig, 0.0).horizontalPadding;
     }
     return orig;
 }
@@ -703,7 +689,7 @@ static void IOS18SafariStyleBottomBarInCollection(UIView *collectionView, UIView
     }
 
     UIColor *blue = [UIColor systemBlueColor];
-    CGFloat px = 1.0 / MAX(1.0, UIScreen.mainScreen.scale);
+    CGFloat px = (CGFloat)AGHairlineThickness(AGDisplayScaleForView(collectionView));
 
     for (UIView *child in collectionView.subviews) {
         if (!sSFPassthroughCls || ![child isKindOfClass:sSFPassthroughCls]) continue;
@@ -1006,7 +992,7 @@ static void IOS18MusicUpdateMiniPlayerHost(UITabBarController *tbc) {
 
     UIView *topSep = objc_getAssociatedObject(tbc, &kIOS18MusicMiniTopSepKey);
     if (topSep) {
-        CGFloat px = 1.0 / MAX(1.0, UIScreen.mainScreen.scale);
+        CGFloat px = (CGFloat)AGHairlineThickness(AGDisplayScaleForView(tbc.view));
         CGRect sf = CGRectMake(0.0, 0.0, w, px);
         if (!CGRectEqualToRect(topSep.frame, sf)) topSep.frame = sf;
         if (bar.subviews.lastObject != topSep) [bar bringSubviewToFront:topSep];
@@ -1078,6 +1064,7 @@ static void IOS18MusicClampPillRadius(UIView *v, CGFloat refW, CGFloat refH, int
         IOS18MusicSetBottomAccessory((UITabBarController *)self, accessory);
         return;
     }
+    IOS18MusicSetBottomAccessory((UITabBarController *)self, nil);
     %orig(accessory);
 }
 - (void)setBottomAccessory:(id)accessory animated:(BOOL)animated {
@@ -1086,11 +1073,20 @@ static void IOS18MusicClampPillRadius(UIView *v, CGFloat refW, CGFloat refH, int
         IOS18MusicSetBottomAccessory((UITabBarController *)self, accessory);
         return;
     }
+    IOS18MusicSetBottomAccessory((UITabBarController *)self, nil);
     %orig(accessory, animated);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (IOS18FeatOn(IOS18FeatAppMusic)) IOS18MusicUpdateMiniPlayerHost((UITabBarController *)self);
+    if (IOS18FeatOn(IOS18FeatAppMusic)) {
+        IOS18MusicUpdateMiniPlayerHost((UITabBarController *)self);
+    } else {
+        UIView *bar = objc_getAssociatedObject(self, &kIOS18MusicMiniBarKey);
+        if (bar && !bar.hidden) {
+            bar.hidden = YES;
+            IOS18MusicSetChildBottomInset((UITabBarController *)self, 0.0);
+        }
+    }
 }
 - (void)setSelectedViewController:(UIViewController *)vc {
     %orig(vc);
@@ -1156,18 +1152,24 @@ static void IOS18MusicClampPillRadius(UIView *v, CGFloat refW, CGFloat refH, int
 %end // MusicClassic
 
 void IOS18InitPhoneClassic(void) {
-    %init(PhoneClassic);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ %init(PhoneClassic); });
 }
 
 void IOS18InitCalculatorClassic(void) {
-    %init(CalculatorClassic);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ %init(CalculatorClassic); });
 }
 
 void IOS18InitSafariClassic(void) {
-    IOS18SafariInitClasses();
-    %init(SafariClassic);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        IOS18SafariInitClasses();
+        %init(SafariClassic);
+    });
 }
 
 void IOS18InitMusicClassic(void) {
-    %init(MusicClassic);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ %init(MusicClassic); });
 }

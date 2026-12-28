@@ -160,16 +160,9 @@ static BOOL IOS18DisplaySlider(UIResponder *slider) {
 static CGFloat (*originalCCExpandedRadius)(void);
 static CGFloat IOS18SliderRadius(void) {
     CGFloat radius = originalCCExpandedRadius();
-    if (!IOS18FeatOn(IOS18FeatControlCenter) || radius < 60.0 ||
-        UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return radius;
-    CGSize size = UIScreen.mainScreen.bounds.size;
-    CGFloat width = MIN(size.width, size.height);
-    if (width >= 428.0) return 46.0;
-    if (width >= 414.0) return UIScreen.mainScreen.scale >= 3.0 ? 45.0 : 42.0;
-    if (width >= 393.0) return 40.0;
-    if (width >= 390.0) return 42.0;
-    if (width >= 375.0) return UIScreen.mainScreen.scale >= 3.0 ? 41.0 : 38.0;
-    return 34.0;
+    if (!IOS18FeatOn(IOS18FeatControlCenter) || radius < 60.0) return radius;
+    AGDeviceMetrics m = AGCurrentDeviceMetricsForView(nil);
+    return (CGFloat)AGComputeExpandedSliderCornerRadius(&m, radius);
 }
 
 static void IOS18SyncCCFooter(UIView *button) {
@@ -445,7 +438,7 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
                 sTintedOffset = ivar_getOffset(flag);
             }
         });
-        if (sTintedOffset >= 0) {
+        if (sTintedOffset > 0) {
             *(BOOL *)((uint8_t *)(__bridge void *)self + sTintedOffset) = NO;
         }
     }
@@ -468,10 +461,13 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
 %end // ControlCenterClassic
 
 void IOS18InitControlCenter(void) {
-    %init(ControlCenterClassic);
-    IOS18InstallMediaLayout();
-    void *expandedRadius = dlsym(RTLD_DEFAULT, "CCUISliderExpandedModuleContinuousCornerRadius");
-    if (expandedRadius) {
-        MSHookFunction(expandedRadius, (void *)IOS18SliderRadius, (void **)&originalCCExpandedRadius);
-    }
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        %init(ControlCenterClassic);
+        IOS18InstallMediaLayout();
+        void *expandedRadius = dlsym(RTLD_DEFAULT, "CCUISliderExpandedModuleContinuousCornerRadius");
+        if (expandedRadius) {
+            MSHookFunction(expandedRadius, (void *)IOS18SliderRadius, (void **)&originalCCExpandedRadius);
+        }
+    });
 }
