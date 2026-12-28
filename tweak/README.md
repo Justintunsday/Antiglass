@@ -1,28 +1,31 @@
 # antiglass
 
-当前预发布版为 [v0.1.1 Beta 1](https://github.com/Justintunsday/ios18-ui-restoration-spec/releases/tag/v0.1.1)（Debian `1:0.1.1~beta1`）。包管理器显示名称为 `antiglass`，包标识为 `com.ios18spec.classicui`。同时维护 RootHide（`iphoneos-arm64e`）和 Rootless（`iphoneos-arm64`）两种安装包。
+当前开发版本为 **v0.1.2 Beta**（Debian `1:0.1.2~beta1`），发布页见 [Justintunsday/Antiglass](https://github.com/Justintunsday/Antiglass/releases)。包管理器显示名称为 `antiglass`，包标识为 `com.ios18spec.classicui`。同时维护 RootHide（`iphoneos-arm64e`）和 Rootless（`iphoneos-arm64`）两种安装包。
 
-在 **设置 → 显示与亮度 → Liquid Glass** 页面下方进入 AntiGlass，点「自定义还原选项」调整各项开关。应用更改会重启主屏幕，请先保存工作。当前测试虚拟机存在 Spotlight 词典查询崩溃，修改搜索框前也能复现。
+在 **设置 → 显示与亮度 → Liquid Glass** 页面下方进入 AntiGlass，点「自定义还原选项」调整各项开关；也可通过 PreferenceLoader 独立面板访问。两处入口共享统一校验持久化逻辑（[Prefs.h](Prefs.h)），并自动跟随「设置」的首选语言（中文显示简体中文，其他语言显示英文）。所有运行与诊断日志默认关闭，开启后始终使用英文格式 `[Antiglass][LEVEL][Module] Message`。
 
-`main` 的双语构建（`1:0.1.1~beta1+lang1`）中，Liquid Glass 和 PreferenceLoader 两个入口都跟随「设置」的首选语言。中文环境显示简体中文，其他语言显示英文。诊断日志默认关闭，开启后始终使用英文。已发布的 Beta 1 安装包仍使用原有中文界面。
+支持系统范围严格限定为 **iOS 26.0 – iOS 27.0.1**（参考基线：iOS 18.5 / 22F76；已实测基线：iOS 26.6.2 / 23G90 vPhone）。当前测试虚拟机存在的 Spotlight 词典查询崩溃在搜索框修改前亦可复现，尚无崩溃日志，根因标记为未确认。
 
 ## 模块结构
 
-- [Common.h](Common.h)：通过单个原子变量读取功能开关，声明圆角、材质工具函数及各模块初始化入口。[Prefs.h](Prefs.h) 负责标记检测、设置镜像与变更通知。
-- [Tweak.x](Tweak.x)：`IOS18ClassicUI.dylib` 入口（`%ctor`）、单遍 `_os_feature_enabled_impl` 分发、带缓存的 `CFBundle`/`NSBundle` 兼容模式、快速路径 `UIVisualEffectView` 回退与 SpringBoard 图标镜像同步。
-- [SpringBoardHome.x](SpringBoardHome.x)：共享 `IconGlassOff`（SpringBoard + Spotlight）及主屏幕、Dock、文件夹、App 资源库、搜索栏、小组件、动态时钟表盘与经典缩放动画。
-- [CoverSheet.x](CoverSheet.x)：锁屏时钟、底部快捷按钮、锁屏密码模糊背景与数字键盘、通知中心、锁屏媒体播放器及 PosterBoard 编辑器样式去重整合。
-- [Spotlight.x](Spotlight.x) 处理键盘切换、搜索框的文字和背景层级、建议行的图标与标签。经典兼容模式和搜索选项同时开启时，Spotlight 使用 UIKit 兼容键，保留系统键盘和原生点击区域。
-- [ControlCenter.x](ControlCenter.x)：控制中心材质、媒体会话、扩展滑块圆角与编辑页底板。
-- [ClassicApps.x](ClassicApps.x)：电话、计算器（基础与科学竖屏）、Safari（状态栏/底栏/紧凑栏/蓝色工具栏图标）与 Apple Music（停靠迷你播放器与经典按钮）。
-- [IconServicesTweak.m](IconServicesTweak.m) + [FlatStack.h](FlatStack.h)：纯 Objective-C/CoreGraphics/ImageIO 无头图标管线（`IOS18ClassicIcons.dylib`，零 `UIKit`/`libsubstrate`/`libellekit` 依赖），提供 O(1) 系统图标索引、O(1) CSI 索引多图层扁平渲染及两级预筛静态高光去除。
+- [Compatibility/](Compatibility/)：结构化系统版本范围判断（`AGSystemVersion.h`）、动态设备几何与形态计算（`AGDeviceProfile.h` / `AGLayoutMetrics.h`）、Objective-C 方法签名校验（`AGCapabilities.h`）、崩溃循环安全模式状态机（`AGSafeMode.h`）、英文结构化有界日志（`AGLogger.h`）与模块状态注册表（`AGFeatureRegistry.h`）。
+- [Performance/](Performance/)：自适应跨进程缓存预算与性能模式（`AGPerformanceProfile.h`）、事件驱动内存压力监听（`AGMemoryManager.h`）与低电量/温控监听（`AGPowerManager.h`）。
+- [Common.h](Common.h) 与 [Prefs.h](Prefs.h)：原子功能位掩码读取、统一校验持久化、损坏恢复与进程通知。
+- [Tweak.x](Tweak.x)：`IOS18ClassicUI.dylib` 入口（`%ctor`）、版本门控、安全模式启动保护、幂等动态挂钩安装、应用排除列表支持与基于 [IconMirror.h](IconMirror.h) 的增量图标镜像同步。
+- [SpringBoardHome.x](SpringBoardHome.x)：共享 `IconGlassOff`（SpringBoard + Spotlight）及主屏幕、Dock、文件夹、App 资源库、搜索栏、小组件、动态时钟表盘（带内存压力释放）与经典缩放动画。
+- [CoverSheet.x](CoverSheet.x)：锁屏时钟、底部快捷按钮、锁屏密码模糊背景与数字键盘、通知中心、锁屏媒体播放器及 PosterBoard 编辑器样式（仅限视觉呈现，不修改任何认证/安全逻辑）。
+- [Spotlight.x](Spotlight.x)：带重入保护和延迟层级修正的搜索框、键盘过渡、建议行与通用虚拟屏密度校正。
+- [ControlCenter.x](ControlCenter.x)：控制中心材质、媒体会话、多尺寸自适应扩展滑块圆角与编辑页底板。
+- [ClassicApps.x](ClassicApps.x)：电话、计算器（基础与科学竖屏）、Safari（状态栏/底栏/紧凑栏/蓝色工具栏图标）与 Apple Music（停靠迷你播放器与运行时关闭恢复）。
+- [IconServicesTweak.m](IconServicesTweak.m) + [FlatStack.h](FlatStack.h) + [IconIndex.h](IconIndex.h)：纯 Objective-C/CoreGraphics/ImageIO 无头图标管线（`IOS18ClassicIcons.dylib`，零 `UIKit`/`libsubstrate`/`libellekit` 依赖），提供 ABI 签名校验、损坏 PNG 自动回退、自适应缓存预算、浅色/深色文件元数据指纹与两级预筛静态高光去除。
 
 ## 运行标记与停用
 
 插件初始化时使用轻量 `access()` 检查目标进程可见的 `/private/var/tmp/ios18spec.*`：
 
-- `ios18spec.disable`：完全停用插件并恢复原生 iOS 26 行为（需重启相应进程）。
-- `ios18spec.debug`：按需开启诊断日志（默认关闭，日常运行零磁盘日志写入）。
+- `ios18spec.disable`：完全停用插件并恢复原生 iOS 26 行为（最高优先级，需重启相应进程）。
+- `ios18spec.safemode`：安全模式标记（连续 3 次异常主屏幕启动自动写入，可在设置中一键清除）。
+- `ios18spec.debug`：按需开启英文诊断日志（默认关闭，日常运行零磁盘日志写入，单文件上限 512 KiB）。
 - `ios18spec.legacyblur`：在 SpringBoard 回退到旧版浅色固定模糊配方。
 
 仅开发调试构建（`DEBUG=1`）包含两项对照工具。开启诊断日志后，初次显示控制中心时会采集一次窗口几何、材质和图层信息。添加 `ios18spec.spotlightcompat` 标记后重启 Spotlight，可单独检查 UIKit 兼容键效果。发行包不包含这两项调试逻辑。

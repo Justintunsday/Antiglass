@@ -1,22 +1,24 @@
-# antiglass — iOS 18.5 UI Restoration Spec & Tweak (Target: iOS 26.6.2)
+# antiglass — iOS 18.5 UI Restoration Spec & Tweak (Supported Range: iOS 26.0 – 27.0.1)
 
-Clean-room architecture specifications, analysis tools, and a working **RootHide (`iphoneos-arm64e`) & Rootless (`iphoneos-arm64`)** tweak (`com.ios18spec.classicui`, **`v0.1.1`**, Debian `1:0.1.1~beta1`) restoring the **iOS 18.5 (`22F76`)** visual, icon, symbol, and material lifecycle on **iOS 26.6.2 (`23G90`)** research VMs (`vPhone`, `393×852 pt` @ `3×`, iPhone 16 profile).
+Clean-room architecture specifications, analysis tools, and a working **RootHide (`iphoneos-arm64e`) & Rootless (`iphoneos-arm64`)** tweak (`com.ios18spec.classicui`, **`v0.1.2 Beta`**, Debian `1:0.1.2~beta1`) restoring the **iOS 18.5 (`22F76`)** visual, icon, symbol, and material lifecycle on **iOS 26.0 – 27.0.1** (primary live-verified baseline: **iOS 26.6.2 (`23G90`)** on `vPhone`, `393×852 pt` @ `3×`, iPhone 16 profile).
 
-> **Scope & Legal Compliance Notice**: This repository is strictly a clean-room UI restoration and research project targeting local virtual machines. It contains **no** jailbreak exploits, code-signing bypasses, IPSW firmware images, system binaries, extracted private frameworks, or copyrighted Apple visual assets. See [docs/05-legal-and-compliance.md](docs/05-legal-and-compliance.md) for details.
+> **Scope & Legal Compliance Notice**: This repository is strictly a clean-room UI restoration and research project. It contains **no** jailbreak exploits, code-signing bypasses, IPSW firmware images, system binaries, extracted private frameworks, or copyrighted Apple visual assets. See [docs/05-legal-and-compliance.md](docs/05-legal-and-compliance.md) for details.
 
 ## Current Status
 
-[Download antiglass v0.1.1 Beta 1](https://github.com/Justintunsday/ios18-ui-restoration-spec/releases/tag/v0.1.1) · [Compare with v0.1](https://github.com/Justintunsday/ios18-ui-restoration-spec/compare/v0.1...v0.1.1)
+[Releases on Justintunsday/Antiglass](https://github.com/Justintunsday/Antiglass/releases) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Testing Matrix](docs/testing-matrix.md)
 
-This beta reduces temporary icon buffers, avoids rebuilding the icon cache for unrelated settings, and limits repeated layout work. It also updates Spotlight keyboard transitions, field layering and suggestion rows. See the [regression checks](tweak/README.md#性能回归检查) and the [icon pipeline design](docs/alpha2-icon-and-symbol-pipeline.md).
+**v0.1.2 Beta (`1:0.1.2~beta1`)** focuses on stability, lifecycle recovery, cross-version compatibility architecture, and resource efficiency:
 
-Builds from `main` (`1:0.1.1~beta1+lang1`) add English to the Liquid Glass and PreferenceLoader panels. Both follow the first preferred language in Settings. Chinese uses Simplified Chinese, and all other languages use English. Diagnostic logs are always in English and are off by default. The published Beta 1 packages still have the original Chinese interface.
+- **Strict Version Range & Runtime Capability Layer**: Structured `(major, minor, patch)` gating strictly limited to **iOS 26.0 – 27.0.1**, runtime Objective-C method ABI signature verification (`AGCapabilities`), and per-module independent degradation (`AGFeatureRegistry`).
+- **Crash-Loop Safe Mode Protection**: Boot sentinel (`AGSafeMode`) distinguishes intentional Respring from consecutive unclean SpringBoard boots and suspends hooks automatically to prevent boot loops.
+- **Spotlight Hardening**: Idempotent initialization, layout re-entry guards, deferred sibling z-order reconciliation, runtime disable restoration, and generic virtual-display metric normalization. Note: the pre-existing `vPhone` dictionary-lookup crash root cause remains **Unconfirmed** pending a device/VM crash log; see [docs/known-issues.md](docs/known-issues.md).
+- **Incremental Icon Mirror & Cache Sync**: `IconMirror.h` synchronizes added, replaced (including same-size), and deleted Light/Dark PNGs, rejects corrupt PNGs, preserves the mirror on temporary `EACCES`, and hashes per-file stat metadata in `IconIndex.h` so `com.apple.IconsCache` invalidates accurately.
+- **Unified Bilingual Settings**: Shared validated persistence (`Prefs.h`) across both **Settings → Display & Brightness → Liquid Glass → AntiGlass** (now dynamically sized for Dynamic Type and small screens) and PreferenceLoader, with save-failure rollback and 100% English + Simplified Chinese coverage.
+- **Adaptive Cross-Process Cache Budgets & Power Awareness**: Scales icon caches by device RAM, process role, performance profile, Low Power Mode, thermal state, and memory pressure without polling timers.
 
-Open **Settings → Display & Brightness → Liquid Glass → AntiGlass** for the master switch and individual controls. Save your work before applying changes, which restarts SpringBoard. The test VM has a known dictionary lookup crash during Spotlight searches, also reproduced before the field update. This release has no new on-device validation or battery measurements.
-
-- **Default branch**: `main`
-- **Tweak package**: `com.ios18spec.classicui` **`1:0.1.1~beta1+lang1`** on `main` ([tweak/control](tweak/control)) — dual builds for **RootHide (`iphoneos-arm64e`)** and **Rootless (`iphoneos-arm64`)**
-- **Target environment**: iOS 26.6.2 (`23G90`) `arm64e` on `vPhone` (`393×852 pt` @ `3×`)
+- **Tweak package**: `com.ios18spec.classicui` **`1:0.1.2~beta1`** ([tweak/control](tweak/control)) — dual builds for **RootHide (`iphoneos-arm64e`)** and **Rootless (`iphoneos-arm64`)**
+- **Verified baseline**: iOS 26.6.2 (`23G90`) `arm64e` on `vPhone` (`393×852 pt` @ `3×`); other iOS 26.0–27.0.1 builds and physical devices are tracked in [docs/testing-matrix.md](docs/testing-matrix.md)
 - **Reference baseline**: iOS 18.5 (`22F76`)
 - **CI build verification**: GitHub Actions (`macos-15`, with an optional Intel runner) builds and verifies both RootHide (`arm64e` Mach-O CPU subtype **`0x80000002`**) and Rootless (`arm64`) `.deb` packages, verifying zero `UIKit` / `libsubstrate` / `libellekit` linkage on `IOS18ClassicIcons.dylib`
 - **Alpha 2 system-wide icon & symbol verification**: Passed on live `vPhone` across both **Light** and **Dark** modes (including live appearance toggling without respringing and clean stock iOS 26 restoration via `ios18spec.disable`) across Home Screen, Dock, Folders, App Library, Spotlight, Settings Main & Settings → Apps, App Switcher, Share Sheet, Control Center, and Lock Screen / Notification Center.
@@ -83,8 +85,10 @@ Runtime flags are checked once at process launch under `/private/var/tmp/` via P
 ## Repository Layout
 
 ```text
-ios18-ui-restoration-spec/
+Antiglass/
 ├── README.md
+├── CHANGELOG.md
+├── ROADMAP.md
 ├── .gitignore
 ├── .github/
 │   └── workflows/
@@ -92,26 +96,35 @@ ios18-ui-restoration-spec/
 ├── tweak/
 │   ├── README.md
 │   ├── Makefile
-│   ├── control                      # Package metadata (v0.1.1 / 1:0.1.1~beta1)
+│   ├── control                      # Package metadata (v0.1.2 Beta / 1:0.1.2~beta1)
+│   ├── Compatibility/               # Version gating, device metrics, ABI checks, Safe Mode, logger
+│   ├── Performance/                 # Adaptive cache budgets, memory pressure & power monitors
 │   ├── IOS18ClassicUI.plist         # UI process filter
 │   ├── IOS18ClassicIcons.plist      # Headless IconServices/IconFoundation/CoreUI filter
 │   ├── Common.h                     # Shared runtime state, fast helpers & module entry points
-│   ├── Tweak.x                      # Core entry point, feature flags, bundle compat & UIVisualEffectView
+│   ├── Tweak.x                      # Core entry point, version gate, Safe Mode & icon mirror
 │   ├── SpringBoardHome.x            # Shared IconGlassOff, Home Screen, Dock, Folders, App Library & Zoom
 │   ├── CoverSheet.x                 # Lock Screen, PosterBoard, Passcode, Notifications & Media Player
 │   ├── Spotlight.x                  # Search header, keyboard transitions and suggestions
-│   ├── SettingsPanel.m              # Native settings panel
-│   ├── Prefs.h                      # Feature flags, shared preference I/O and notifications
+│   ├── SettingsPanel.m              # Native Liquid Glass embedded settings panel
+│   ├── Prefs.h                      # Unified validated preference I/O, bitmask & notifications
 │   ├── ControlCenter.x              # Control Center materials, geometry & runtime hooks
 │   ├── ClassicApps.x                # Phone, Calculator, Safari & Apple Music iOS 18.5 UI restoration
 │   ├── IconServicesTweak.m          # Pure-ObjC unified icon, symbol & two-stage bevel-stripping pipeline
-│   ├── IconIndex.h                  # Light and dark PNG paths for the current icon directory
+│   ├── IconMirror.h                 # Incremental deletion-aware PNG-validated sandbox mirror
+│   ├── IconIndex.h                  # Light and dark PNG paths with per-file stat metadata signature
 │   ├── IconRenderKey.h              # Exact local render parameters and icon identity
 │   ├── IconMaskBounds.h             # Alpha mask bounds in image memory
 │   ├── IconBevel.h                  # Static highlight detection and in-place projection
 │   ├── FlatStack.h                  # O(1)-indexed CoreUI .iconstack flat CSI renderer (zero UIKit)
 │   └── layout/
 ├── docs/
+│   ├── compatibility.md             # Strict iOS 26.0–27.0.1 support policy & degradation architecture
+│   ├── device-support.md            # Adaptive iPhone form-factor & screen metrics guide
+│   ├── performance.md               # Cache budgets, power/thermal behavior & benchmark methodology
+│   ├── known-issues.md              # Confirmed and unconfirmed issues & limitations
+│   ├── testing-matrix.md            # Device/OS verification status matrix
+│   ├── troubleshooting.md           # Safe Mode recovery, icon resource setup & diagnostics
 │   ├── 01-charter-and-scope.md
 │   ├── 02-subsystem-map.md
 │   ├── 03-version-delta.md
@@ -127,8 +140,12 @@ ios18-ui-restoration-spec/
 │   ├── objc_header_diff.py          # Clean-room ObjC header/symbol diff tool
 │   ├── test_icon_mask.c
 │   ├── test_icon_bevel.c
+│   ├── test_compatibility_and_perf.c
 │   ├── test_icon_cache.m
 │   ├── test_icon_prefs.m
+│   ├── test_settings_localization.m
+│   ├── test_settings_localization.py
+│   ├── test_settings_schema.py
 │   ├── test_objc_header_diff.py
 │   ├── icon_stack_audit.py          # CoreUI Assets.car .iconstack auditor
 │   ├── measure_icon_geometry.py     # Icon geometry measurement helper
@@ -147,6 +164,14 @@ ios18-ui-restoration-spec/
 
 | Path | Description |
 | :--- | :--- |
+| [CHANGELOG.md](CHANGELOG.md) | English release and change history |
+| [ROADMAP.md](ROADMAP.md) | Version roadmap from v0.1.2 Beta to v1.0.0 Stable |
+| [docs/compatibility.md](docs/compatibility.md) | Strict iOS 26.0–27.0.1 support policy, runtime ABI checks & module degradation |
+| [docs/device-support.md](docs/device-support.md) | iPhone form-factor matrix, dynamic layout metrics & Display Zoom notes |
+| [docs/performance.md](docs/performance.md) | Adaptive cache budgets, memory pressure, power/thermal policy & benchmark protocol |
+| [docs/known-issues.md](docs/known-issues.md) | Known issues, unconfirmed crash investigations & limitations |
+| [docs/testing-matrix.md](docs/testing-matrix.md) | Structured verification status matrix across builds and devices |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Safe Mode recovery, icon directory setup, settings reset & diagnostics |
 | [docs/01-charter-and-scope.md](docs/01-charter-and-scope.md) | Project charter, constraints, feasibility, and roadmap |
 | [docs/02-subsystem-map.md](docs/02-subsystem-map.md) | SpringBoard & PosterBoard process and framework topology |
 | [docs/03-version-delta.md](docs/03-version-delta.md) | Tracked structural and UI differences between iOS 18.5 and iOS 26.6.2 |
