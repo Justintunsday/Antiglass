@@ -139,6 +139,7 @@ extern UIVisualEffect *IOS18ClassicBlurForGlass(void);
 // Idempotent module initializers & cache eviction hooks
 extern void IOS18InitIconGlassOff(void);
 extern void IOS18InitSpringBoardHome(void);
+extern void IOS18UpdateClockBudget(BOOL reduced);
 extern void IOS18ReleaseSpringBoardHomeCaches(void);
 extern void IOS18InitCoverSheetPoster(void);
 extern void IOS18InitSpringBoardCoverSheet(void);

@@ -458,21 +458,41 @@ static UIBezierPath *IOS18IconContour(CGRect bounds) {
     return path;
 }
 
-static NSMutableDictionary<NSString *, UIImage *> *sClockCache = nil;
+#import "Performance/AGClockCache.h"
+
+static AGClockIndex sClockIndex;
+static UIImage *sClockFaces[AGClockSlots];
 static os_unfair_lock sClockCacheLock = OS_UNFAIR_LOCK_INIT;
+static BOOL sClockReduced;
+static uint64_t sClockGeneration;
+
+static void IOS18TrimClockLocked(unsigned limit) {
+    while (sClockIndex.count > limit) sClockFaces[AGClockPop(&sClockIndex)] = nil;
+}
+
+void IOS18UpdateClockBudget(BOOL reduced) {
+    os_unfair_lock_lock(&sClockCacheLock);
+    sClockReduced = reduced;
+    if (reduced) IOS18TrimClockLocked(AGClockSlots / 2);
+    os_unfair_lock_unlock(&sClockCacheLock);
+}
 
 void IOS18ReleaseSpringBoardHomeCaches(void) {
     os_unfair_lock_lock(&sClockCacheLock);
-    [sClockCache removeAllObjects];
+    ++sClockGeneration;
+    IOS18TrimClockLocked(0);
     os_unfair_lock_unlock(&sClockCacheLock);
 }
 
 static UIImage *IOS18ClassicClockFaceImage(CGSize size, CGFloat scale, BOOL dark) {
+    if (!isfinite(size.width) || !isfinite(size.height) || !isfinite(scale)) return nil;
     if (size.width < 16.0 || size.height < 16.0) size = CGSizeMake(60.0, 60.0);
     if (scale < 1.0) scale = 3.0;
-    NSString *key = [NSString stringWithFormat:@"%.0fx%.0f_%.0f_%d", size.width, size.height, scale, (int)dark];
+    AGClockKey key = { size.width, size.height, scale, dark != NO };
     os_unfair_lock_lock(&sClockCacheLock);
-    UIImage *cached = sClockCache[key];
+    uint64_t generation = sClockGeneration;
+    int slot = AGClockFind(&sClockIndex, key);
+    UIImage *cached = slot >= 0 ? sClockFaces[slot] : nil;
     os_unfair_lock_unlock(&sClockCacheLock);
     if (cached) return cached;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
@@ -522,11 +542,13 @@ static UIImage *IOS18ClassicClockFaceImage(CGSize size, CGFloat scale, BOOL dark
             [num drawAtPoint:CGPointMake(x, y) withAttributes:attrs];
         }
     }];
-    if (img) {
+    CGImageRef cg = img.CGImage;
+    if (cg && AGClockFits(CGImageGetBytesPerRow(cg), CGImageGetHeight(cg))) {
         os_unfair_lock_lock(&sClockCacheLock);
-        if (!sClockCache) sClockCache = [NSMutableDictionary dictionaryWithCapacity:8];
-        if (sClockCache.count >= 16) [sClockCache removeAllObjects];
-        sClockCache[key] = img;
+        // A release or another render may have completed while drawing.
+        if (generation == sClockGeneration && AGClockFind(&sClockIndex, key) < 0) {
+            sClockFaces[AGClockInsert(&sClockIndex, key, sClockReduced)] = img;
+        }
         os_unfair_lock_unlock(&sClockCacheLock);
     }
     return img;
@@ -1242,7 +1264,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     UIView *v = (UIView *)self;
     UIView *bg = IOS18EnsureFolderIconBg(v);
     if (bg) {
-        bg.alpha = 1.0;
+        if (bg.alpha != 1.0) bg.alpha = 1.0;
         if (v.subviews.firstObject != bg) [v sendSubviewToBack:bg];
     }
 }
@@ -1250,7 +1272,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     %orig(fraction);
     if (!IOS18FeatOn(IOS18FeatHomeFolders)) return;
     UIView *bg = objc_getAssociatedObject(self, &kIOS18FolderIconBgKey);
-    if (bg) bg.alpha = 1.0 - fraction;
+    if (bg && bg.alpha != 1.0 - fraction) bg.alpha = 1.0 - fraction;
 }
 - (void)setPageGridCornerRadius:(CGFloat)radius {
     %orig(radius);
@@ -1264,7 +1286,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     UIView *v = (UIView *)self;
     UIView *bg = objc_getAssociatedObject(v, &kIOS18FolderIconBgKey);
     if (bg) {
-        bg.alpha = 1.0;
+        if (bg.alpha != 1.0) bg.alpha = 1.0;
         CGFloat r = (v.bounds.size.width > 10.0) ? (v.bounds.size.width * 0.225) : 14.0;
         if ([v respondsToSelector:@selector(iconImageInfo)]) {
             struct IOS18IconImageInfo info = [(SBFolderIconImageView *)v iconImageInfo];
