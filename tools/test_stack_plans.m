@@ -156,6 +156,33 @@ static void draws(FixtureCatalog *catalog, unsigned count) {
     }
 }
 
+#ifndef AG_REFERENCE
+static void checkBoundaries(void) {
+    for (int i = 0; i < 100; i++) {
+        @autoreleasepool {
+            FixtureCatalog *probe = [FixtureCatalog new];
+            assert(IOS18CatalogHasIconStack(probe, @"Test"));
+            assert(IOS18CatalogHasAppearanceStack(probe, @"Test", 1));
+            assert(IOS18CSIIndexForCatalog(probe).plans == nil);
+        }
+    }
+    puts("CSI 100 probe-only catalogs: 0 plan caches allocated");
+    FixtureCatalog *catalog = [FixtureCatalog new];
+    IOS18CSIIndex *idx = AGIndexForCatalog(catalog, YES);
+    IOS18CSIRendition *root = idx.byName[@"Test.iconstack"].firstObject;
+    IOS18CSILayerRef *ref = IOS18ParseLayerRefs(root.csi).firstObject;
+    NSMutableArray *refs = [NSMutableArray array];
+    for (unsigned i = 0; i < 128; i++) [refs addObject:ref];
+    NSArray *resolved = AGResolvedChildren(idx, root, refs, UINT16_MAX);
+    assert(resolved.count == 128 && resolved.firstObject == idx.byName[@"wash"].firstObject);
+    [refs addObject:ref];
+    assert(!AGResolvedChildren(idx, root, refs, UINT16_MAX));
+    assert(AGDrawableChild(idx, ref, UINT16_MAX) == resolved.lastObject);
+    assert(!AGResolvedChildren(idx, root, @[], 0));
+    assert(![AGCSIPlanKey(root, UINT16_MAX) isEqual:AGCSIPlanKey(idx.byName[@"wash"].firstObject, 0)]);
+}
+#endif
+
 static void measure(void) {
     FixtureCatalog *catalog = [FixtureCatalog new];
     counting = true;
@@ -190,9 +217,13 @@ int main(int argc, char **argv) {
                     IOS18CSIIndex *idx = IOS18CSIIndexForCatalog(catalog);
                     NSCache *cache = idx.plans;
                     assert(cache && cache.countLimit == 64 && cache.totalCostLimit == 1024);
-                    idx.plans = nil;
+                    // Zero ordinals exercise the direct path with no cached
+                    // references or gradients, including after a warm hit.
+                    NSArray<NSNumber *> *saved = [idx.renditions valueForKey:@"ordinal"];
+                    for (IOS18CSIRendition *r in idx.renditions) r.ordinal = 0;
                     assert([expected isEqual:pixels(catalog, mode, n.unsignedIntegerValue)]);
-                    idx.plans = cache;
+                    NSUInteger pos = 0;
+                    for (IOS18CSIRendition *r in idx.renditions) r.ordinal = saved[pos++].unsignedIntValue;
                     [cache removeAllObjects];
 #endif
                     assert([expected isEqual:pixels(catalog, mode, n.unsignedIntegerValue)]);
@@ -228,6 +259,9 @@ int main(int argc, char **argv) {
         }
         assert(!weakGroup);
         puts("CSI 24 pixel fixtures, concurrent draws, invalidation, missing layers and cycle release passed");
+#ifndef AG_REFERENCE
+        checkBoundaries();
+#endif
         measure();
     }
 }

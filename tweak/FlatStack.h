@@ -202,12 +202,17 @@ static void AGRefreshCatalogIfNeeded(id catalog) {
     objc_setAssociatedObject(catalog, &kAGCatalogGeneration, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
+// Probe-only catalogs never allocate an NSCache. All renderers obtain their
+// fully initialized snapshot under this same monitor before reading plans.
+static IOS18CSIIndex *AGIndexForCatalog(id catalog, BOOL forDrawing) {
     if (!catalog) return nil;
     @synchronized(catalog) {
         AGRefreshCatalogIfNeeded(catalog);
         IOS18CSIIndex *cached = objc_getAssociatedObject(catalog, &kIOS18CSIIndexAssocKey);
-        if (cached) return cached;
+        if (cached) {
+            if (forDrawing && !cached.plans) cached.plans = AGCreateCSIPlanCache();
+            return cached;
+        }
 
         IOS18CSIIndex *idx = [[IOS18CSIIndex alloc] init];
         id structuredStore = nil;
@@ -252,7 +257,6 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
             NSMutableDictionary<NSString *, NSMutableArray<IOS18CSIRendition *> *> *byName = [NSMutableDictionary dictionary];
             NSMutableDictionary<NSNumber *, NSMutableArray<IOS18CSIRendition *> *> *byIdent = [NSMutableDictionary dictionary];
             NSMutableSet<NSNumber *> *presentApps = [NSMutableSet set];
-            __block BOOL hasStack = NO;
             @try {
                 SEL selEnum = NSSelectorFromString(@"enumerateKeysAndObjectsUsingBlock:");
                 if ([storage respondsToSelector:selEnum]) {
@@ -279,8 +283,10 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
                         r.key = [NSData dataWithBytes:keyList length:n * 4];
                         r.layout = IOS18ReadU16(bytes + 0x24);
                         r.appearanceID = appID;
-                        if (r.layout == 0x3fb) hasStack = YES;
-                        if (rends.count < UINT32_MAX) r.ordinal = (uint32_t)rends.count + 1;
+                        if (r.layout == 0x3fb || r.layout == 0x3fc || r.layout == 0x3fd) {
+                            NSUInteger position = rends.count;
+                            if (position < UINT32_MAX) r.ordinal = (uint32_t)position + 1;
+                        }
                         r.width = IOS18ReadU32(bytes + 0x0c);
                         r.height = IOS18ReadU32(bytes + 0x10);
                         // Bitmaps are fetched from the theme store by key at draw time.
@@ -320,7 +326,7 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
                     ((void (*)(id, SEL, id))objc_msgSend)(storage, selEnum, enumBlock);
                 }
             } @catch (__unused NSException *e) {}
-            if (hasStack) idx.plans = AGCreateCSIPlanCache();
+            if (forDrawing) idx.plans = AGCreateCSIPlanCache();
             idx.renditions = rends;
             idx.byName = byName;
             idx.byIdentifier = byIdent;
@@ -330,6 +336,10 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
         objc_setAssociatedObject(catalog, &kIOS18CSIIndexAssocKey, idx, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return idx;
     }
+}
+
+static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
+    return AGIndexForCatalog(catalog, NO);
 }
 
 static uint16_t IOS18AppearanceIDForMode(IOS18CSIIndex *idx, NSInteger appearanceMode) {
@@ -1122,7 +1132,7 @@ static __attribute__((unused)) CGImageRef IOS18CreateFlatIconFromCatalog(id cata
     if (pixelSize < 16) pixelSize = 16;
     if (pixelSize > 1024) pixelSize = 1024;
 
-    IOS18CSIIndex *idx = IOS18CSIIndexForCatalog(catalog);
+    IOS18CSIIndex *idx = AGIndexForCatalog(catalog, YES);
     if (!idx || idx.renditions.count == 0) return NULL;
 
     // Look up stack rendition for requested appearance; fall back to default root stack

@@ -1,6 +1,7 @@
 // macOS: clang -fobjc-arc -fblocks -framework Foundation tools/test_icon_prefs.m -o local_work/test-icon-prefs
 // Capture Darwin notifications locally. Never touch system icon caches or settings.
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <notify.h>
 
 #import "../tweak/Performance/AGLayoutSelection.h"
@@ -246,7 +247,7 @@ static void checkPanelEdits(void) {
     CHECK(IOS18SaveValidatedPrefsAtPaths(initial, primary, mirror, NO));
     NSDictionary *left = IOS18LoadValidatedPrefsAtPaths(primary, mirror, NULL);
     NSDictionary *right = IOS18LoadValidatedPrefsAtPaths(primary, mirror, NULL);
-    CHECK([left isEqual:right] && ![left isKindOfClass:NSMutableDictionary.class]);
+    CHECK([left isEqual:right] && [left isEqual:initial]);
     BOOL stale = YES;
     [events removeAllObjects];
     left = AGCommitEditsAtPaths(@{@"preferSnowBoardIcons": @YES}, left, primary, mirror, YES, &stale);
