@@ -225,8 +225,10 @@ static void IOS18PurgeIconsCacheDirectory(NSString *newStamp, BOOL exitAfterPurg
         }
         NSString *stampPath = [kIOS18IconsCacheDir stringByAppendingPathComponent:kIOS18CacheStampFile];
         [newStamp writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        IOS18ISLog([NSString stringWithFormat:@"Purged com.apple.IconsCache (%lu entries) -> stamp=%@",
-            (unsigned long)removed, newStamp]);
+        if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
+            IOS18ISLog([NSString stringWithFormat:@"Purged com.apple.IconsCache (%lu entries) -> stamp=%@",
+                (unsigned long)removed, newStamp]);
+        }
     } else {
         IOS18ISLogLevel(AGLogLevelWarn, @"Icon cache directory unavailable during purge; updating agent state.");
     }
@@ -287,7 +289,10 @@ static const NSUInteger kIOS18MaxImageCacheBudget = 16u * 1024u * 1024u;
 static AGCacheBudget IOS18CurrentCacheBudget(void) {
     uint32_t mask = IOS18ISFeatureMask();
     AGPerformanceProfile prof = (AGPerformanceProfile)atomic_load_explicit(&sISPerfProfile, memory_order_relaxed);
-    return AGComputeAdaptiveCacheBudget([[NSProcessInfo processInfo] physicalMemory],
+    static uint64_t physicalMemory;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ physicalMemory = [[NSProcessInfo processInfo] physicalMemory]; });
+    return AGComputeAdaptiveCacheBudget(physicalMemory,
                                         kISProcessRole,
                                         prof,
                                         (mask & IOS18FeatAdaptiveCache) != 0,
@@ -308,14 +313,16 @@ static NSUInteger IOS18ImageCost(CGImageRef image, NSUInteger maxBudget) {
 // prevents a render that is already running from refilling the new cache.
 static os_unfair_lock sImageCacheLock = OS_UNFAIR_LOCK_INIT;
 static NSCache *sDecodedPNGs, *sLocalImages;
+static AGCacheBudgetSnapshot sImageBudget;
 
 static void IOS18ApplyAdaptiveCacheLimitsLocked(void) {
     AGCacheBudget budget = IOS18CurrentCacheBudget();
-    if (sDecodedPNGs) {
+    unsigned changed = AGUpdateCacheBudgetSnapshot(&sImageBudget, budget);
+    if (sDecodedPNGs && (changed & AGCacheBudgetPNGChanged)) {
         sDecodedPNGs.countLimit = budget.decodedPNGCount;
         sDecodedPNGs.totalCostLimit = budget.decodedPNGBytes;
     }
-    if (sLocalImages) {
+    if (sLocalImages && (changed & AGCacheBudgetLocalChanged)) {
         sLocalImages.countLimit = budget.localImagesCount;
         sLocalImages.totalCostLimit = budget.localImagesBytes;
     }
@@ -329,7 +336,10 @@ static void IOS18RefreshAdaptiveCacheLimits(void) {
 
 static NSCache *IOS18ImageCache(NSCache *__strong *slot, BOOL isDecodedPNG, NSUInteger *outMaxBytes) {
     os_unfair_lock_lock(&sImageCacheLock);
-    AGCacheBudget budget = IOS18CurrentCacheBudget();
+    // Constructor and state-change callbacks refresh the budget; the fallback
+    // covers early/re-entrant lookups without paying for every cache hit.
+    if (!sImageBudget.initialized) IOS18ApplyAdaptiveCacheLimitsLocked();
+    AGCacheBudget budget = sImageBudget.budget;
     NSUInteger limitBytes = isDecodedPNG ? budget.decodedPNGBytes : budget.localImagesBytes;
     NSUInteger limitCount = isDecodedPNG ? budget.decodedPNGCount : budget.localImagesCount;
     NSCache *cache = *slot;
@@ -1813,7 +1823,9 @@ static void IOS18ClassicIconsInit(void) {
             IOS18RefreshAdaptiveCacheLimits();
             if (level >= AGMemPressureWarning) {
                 IOS18ResetImageCaches(level == AGMemPressureCritical);
-                IOS18ISLog([NSString stringWithFormat:@"Trimmed icon caches under memory pressure (level=%u).", (unsigned)level]);
+                if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
+                    IOS18ISLog([NSString stringWithFormat:@"Trimmed icon caches under memory pressure (level=%u).", (unsigned)level]);
+                }
             }
         });
         AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
@@ -1821,6 +1833,9 @@ static void IOS18ClassicIconsInit(void) {
             (void)thermal;
             IOS18RefreshAdaptiveCacheLimits();
         });
+        // The monitor seeds the current power/thermal state without calling
+        // its change callback. Honor that initial state before installing hooks.
+        IOS18RefreshAdaptiveCacheLimits();
 
         if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             if (kIsIconServicesAgent) {

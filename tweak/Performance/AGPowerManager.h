@@ -62,6 +62,9 @@ static inline void AGInstallPowerAndThermalMonitor(AGPowerStateChangedCallback c
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserverForName:NSProcessInfoPowerStateDidChangeNotification object:nil queue:nil usingBlock:refresh];
         [nc addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil usingBlock:refresh];
+        // Re-sample after registration to cover a state change between the
+        // initial read and installing the observers.
+        refresh(nil);
     });
 }
 

@@ -23,6 +23,28 @@ In **v0.1.2 Beta**, [`tweak/Performance/AGPerformanceProfile.h`](../tweak/Perfor
    - Low Power Mode (when `Follow Low Power Mode` is enabled), `Serious`/`Critical` thermal state, or `Warning` memory pressure halves cache budgets and evicts rebuildable SpringBoard clock caches.
    - `Critical` memory pressure drops budgets to `1 MiB` and flushes decoded/local caches immediately.
 
+## Offline icon-path performance follow-up
+
+- Cache budgets are now computed at initialization and on existing preference,
+  memory-pressure, low-power, and thermal events. A warm image-cache lookup reads
+  the previously computed budget under the existing lock. RAM is sampled once;
+  unchanged budget values do not reset `NSCache` limits. The initial power state
+  is reconciled before hooks are installed. The actual cache limits, invalidation,
+  rendering, and memory-pressure eviction policy are unchanged.
+- Mask bounds still use alpha >= 9. After the original zero-byte fast path,
+  eight below-threshold nonzero bytes can be skipped together; row padding
+  is never read. Tests exhaust all 256 alpha values in all eight byte lanes,
+  compare against a full scan, and cover unaligned, padded, random, and faint
+  masks.
+- Reproduce the synthetic CPU benchmark on a host (no iPhone or VM needed):
+  `cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_icon_mask.c -o /tmp/ag-mask && /tmp/ag-mask --bench`.
+  It compares the prior edge scan and the current one for ordinary transparent
+  and alpha-8 halo margins. On the Linux development host, a five-run
+  alternating 2,000-scan benchmark measured median speedups of about 3.0x
+  (180 px), 4.1x (512 px), and 4.1x (1024 px) for the synthetic faint margin
+  case; ordinary zero margins were approximately unchanged. These are C
+  algorithm measurements, not end-to-end iOS render, energy or FPS measurements.
+
 ## On-Device Benchmarking Protocol (Required Before Stable)
 
 No physical-device battery or frame-time measurements have been collected for `v0.1.2 Beta` yet. Never extrapolate synthetic host benchmarks into battery claims.
