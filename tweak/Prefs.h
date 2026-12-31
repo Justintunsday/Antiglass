@@ -314,6 +314,16 @@ static inline BOOL IOS18ExternalIcons(NSDictionary *dict) {
                                      IOS18PrefsFlagFileExists("snowboard"));
 }
 
+static inline BOOL AGStylesClock(uint32_t mask) {
+    return (mask & IOS18FeatHomeWidgetsClock) && !(mask & IOS18FeatExternalIcons);
+}
+
+// The UI library consumes power state only for the live Clock and diagnostics.
+// IconServices has a separate monitor for adaptive per-process budgets.
+static inline BOOL AGNeedsUIPowerMonitor(BOOL springBoard, uint32_t mask) {
+    return (mask & IOS18FeatDebugLog) || (springBoard && AGStylesClock(mask));
+}
+
 static inline BOOL IOS18ShouldSyncIconMirror(uint32_t before, uint32_t after) {
     return !(before & IOS18FeatClassicSystemIcons) && (after & IOS18FeatClassicSystemIcons);
 }

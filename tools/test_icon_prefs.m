@@ -96,6 +96,14 @@ static void checkTheme(void) {
     checkChange(@{}, @{@"performanceProfile": @2}, YES);
     checkChange(@{}, @{@"adaptiveCacheBudget": @NO}, YES);
     uint32_t active = IOS18MaskFromPrefsDictionary(off, NO);
+    CHECK(!AGNeedsUIPowerMonitor(NO, active));
+    CHECK(!AGNeedsUIPowerMonitor(NO, themed));
+    CHECK(!AGNeedsUIPowerMonitor(YES, themed));
+    CHECK(!AGNeedsUIPowerMonitor(YES, 0));
+    CHECK(AGNeedsUIPowerMonitor(NO, active | IOS18FeatDebugLog));
+    CHECK(AGNeedsUIPowerMonitor(YES, themed | IOS18FeatDebugLog));
+    CHECK(AGNeedsUIPowerMonitor(YES, active));
+    CHECK(!AGNeedsUIPowerMonitor(YES, active & ~IOS18FeatHomeWidgetsClock));
     CHECK(IOS18ShouldSyncIconMirror(0, active));
     CHECK(!IOS18ShouldSyncIconMirror(active, themed));
     CHECK(IOS18ShouldSyncIconMirror(themed, active));

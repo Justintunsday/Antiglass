@@ -1374,8 +1374,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 
 // Hook ONLY the live Clock icon subclass (zero overhead on other 80+ Home Screen icons)
 static BOOL IOS18StyleLiveClock(void) {
-    uint32_t mask = IOS18RuntimeFeatureMask();
-    return (mask & IOS18FeatHomeWidgetsClock) && !(mask & IOS18FeatExternalIcons);
+    return AGStylesClock(IOS18RuntimeFeatureMask());
 }
 
 %hook SBHClockApplicationIconImageView

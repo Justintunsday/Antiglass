@@ -90,10 +90,19 @@ static inline size_t AGPruneAllManagedPNGsInDir(const char *dstDir) {
     return removed;
 }
 
-// Validate PNG magic and atomically copy src -> dst while preserving source mtime.
-// Returns: 1 = updated, 0 = unchanged, -1 = corrupt/unreadable source, -2 = write error.
-static inline int AGSyncSingleIconPNG(const char *srcPath, const char *dstPath, const struct stat *srcSt) {
-    if (!srcPath || !dstPath || !srcSt) return -1;
+enum { AGMirrorChunk = 64 * 1024 };
+
+static inline bool AGSameSource(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+           a->st_size == b->st_size && AGStatMtimeEquals(a, b);
+}
+
+// Caller owns one lazy scratch buffer across both light and dark directories.
+// Return 1 for updated, 0 for unchanged, -1 for invalid content, or -2 for
+// transient failure (keep the previous mirror and retry on the next sync).
+static inline int AGSyncSingleIconPNG(const char *srcPath, const char *dstPath,
+                                     const struct stat *srcSt, uint8_t **scratch) {
+    if (!srcPath || !dstPath || !srcSt || !scratch) return -2;
     if (!S_ISREG(srcSt->st_mode) || srcSt->st_size < 24 || srcSt->st_size > 16 * 1024 * 1024) {
         return -1;
     }
@@ -107,78 +116,67 @@ static inline int AGSyncSingleIconPNG(const char *srcPath, const char *dstPath, 
     }
 
     int sfd = open(srcPath, O_RDONLY);
-    if (sfd < 0) return -1;
-
-    size_t sz = (size_t)srcSt->st_size;
-    uint8_t *buf = (uint8_t *)malloc(sz);
-    if (!buf) {
-        close(sfd);
-        return -2;
-    }
-
-    size_t total = 0;
-    while (total < sz) {
-        ssize_t r = read(sfd, buf + total, sz - total);
-        if (r <= 0) break;
-        total += (size_t)r;
-    }
-    close(sfd);
-
-    if (total != sz || !AGIsValidPNGMagic(buf, total)) {
-        free(buf);
-        return -1;
-    }
-
+    if (sfd < 0) return -2;
+    int dfd = -1, result = -2;
     char tmpPath[1088];
-    int tn = snprintf(tmpPath, sizeof(tmpPath), "%s.tmp.%d", dstPath, (int)getpid());
-    if (tn <= 0 || (size_t)tn >= sizeof(tmpPath)) {
-        free(buf);
-        return -2;
+    struct stat current;
+    size_t remaining = (size_t)srcSt->st_size;
+    if (fstat(sfd, &current) != 0 || !AGSameSource(srcSt, &current)) goto done;
+    if (!*scratch) *scratch = (uint8_t *)malloc(AGMirrorChunk);
+    if (!*scratch) goto done;
+    while (remaining) {
+        size_t chunk = remaining < AGMirrorChunk ? remaining : AGMirrorChunk;
+        size_t used = 0;
+        while (used < chunk) {
+            ssize_t r = read(sfd, *scratch + used, chunk - used);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) goto done;
+            used += (size_t)r;
+        }
+        if (dfd < 0) {
+            if (!AGIsValidPNGMagic(*scratch, used)) {
+                result = -1;
+                goto done;
+            }
+            int n = snprintf(tmpPath, sizeof(tmpPath), "%s.tmp.XXXXXX", dstPath);
+            if (n <= 0 || (size_t)n >= sizeof(tmpPath)) goto done;
+            dfd = mkstemp(tmpPath);
+            if (dfd < 0) goto done;
+        }
+        size_t written = 0;
+        while (written < used) {
+            ssize_t w = write(dfd, *scratch + written, used - written);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) goto done;
+            written += (size_t)w;
+        }
+        remaining -= used;
     }
 
-    int dfd = open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (dfd < 0) {
-        free(buf);
-        return -2;
-    }
+    // Do not publish mixed data if an editor replaced or modified the source.
+    if (stat(srcPath, &current) != 0 || !AGSameSource(srcSt, &current)) goto done;
+    int64_t sec, nsec;
+    AGStatMtime(srcSt, &sec, &nsec);
+    struct timespec ts[2] = {{(time_t)sec, (long)nsec}, {(time_t)sec, (long)nsec}};
+    if (fchmod(dfd, 0644) != 0 || futimens(dfd, ts) != 0) goto done;
+    if (close(dfd) == 0 && rename(tmpPath, dstPath) == 0) result = 1;
+    else unlink(tmpPath);
+    dfd = -1;
 
-    size_t written = 0;
-    while (written < total) {
-        ssize_t w = write(dfd, buf + written, total - written);
-        if (w <= 0) break;
-        written += (size_t)w;
-    }
-    free(buf);
-
-    if (written != total) {
+done:
+    if (dfd >= 0) {
         close(dfd);
         unlink(tmpPath);
-        return -2;
     }
-
-    fchmod(dfd, 0644);
-    struct timespec ts[2];
-    int64_t sec = 0, nsec = 0;
-    AGStatMtime(srcSt, &sec, &nsec);
-    ts[0].tv_sec = (time_t)sec;
-    ts[0].tv_nsec = (long)nsec;
-    ts[1].tv_sec = (time_t)sec;
-    ts[1].tv_nsec = (long)nsec;
-    futimens(dfd, ts);
-    close(dfd);
-
-    if (rename(tmpPath, dstPath) != 0) {
-        unlink(tmpPath);
-        return -2;
-    }
-    return 1;
+    close(sfd);
+    return result;
 }
 
 // Sync one flat directory level of PNGs: copy added/modified valid PNGs and prune deleted/corrupt ones.
 static inline void AGSyncPNGDirectoryLevel(const char *srcDir,
                                            const char *dstDir,
                                            bool isSubdir,
-                                           AGIconMirrorResult *res) {
+                                           AGIconMirrorResult *res, uint8_t **scratch) {
     struct stat st;
     if (stat(srcDir, &st) != 0) {
         if (errno == EACCES || errno == EPERM) {
@@ -217,7 +215,7 @@ static inline void AGSyncPNGDirectoryLevel(const char *srcDir,
 
         struct stat sst;
         if (stat(srcFile, &sst) != 0) continue;
-        int rc = AGSyncSingleIconPNG(srcFile, dstFile, &sst);
+        int rc = AGSyncSingleIconPNG(srcFile, dstFile, &sst, scratch);
         if (rc == 1) {
             res->updated++;
         } else if (rc == -1) {
@@ -249,8 +247,12 @@ static inline AGIconMirrorResult AGSyncIconMirrorDirectories(const char *srcDir,
     AGIconMirrorResult res = { 0, 0, 0, false, false };
     if (!srcDir || !*srcDir || !dstDir || !*dstDir) return res;
 
-    AGSyncPNGDirectoryLevel(srcDir, dstDir, false, &res);
-    if (res.sourceInaccessible) return res;
+    uint8_t *scratch = NULL;
+    AGSyncPNGDirectoryLevel(srcDir, dstDir, false, &res, &scratch);
+    if (res.sourceInaccessible) {
+        free(scratch);
+        return res;
+    }
 
     char srcDark[1024], dstDark[1024];
     int sn = snprintf(srcDark, sizeof(srcDark), "%s/dark", srcDir);
@@ -259,8 +261,9 @@ static inline AGIconMirrorResult AGSyncIconMirrorDirectories(const char *srcDir,
         if (res.sourceMissing) {
             res.removed += AGPruneAllManagedPNGsInDir(dstDark);
         } else {
-            AGSyncPNGDirectoryLevel(srcDark, dstDark, true, &res);
+            AGSyncPNGDirectoryLevel(srcDark, dstDark, true, &res, &scratch);
         }
     }
+    free(scratch);
     return res;
 }

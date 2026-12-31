@@ -1,10 +1,12 @@
 // macOS host, generated pixels only. No UIKit, jailbreak or external assets.
 #import "../tweak/ClassicTile.h"
 #include <assert.h>
+#include <time.h>
 
 static unsigned loads;
 static CGImageRef source;
-static CGImageRef fixture(NSString *path) CF_RETURNS_RETAINED {
+static CGImageRef fixture(NSString *path, AGIconGeneration *generation) CF_RETURNS_RETAINED {
+    assert(generation);
     loads++;
     return [path isEqual:@"missing"] ? NULL : CGImageRetain(source);
 }
@@ -14,7 +16,7 @@ static NSData *bytes(CGImageRef image) {
     return CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image)));
 }
 
-static void exercise(NSCache *cache, NSObject *token, NSUInteger budget, NSString *path,
+static void exercise(NSCache *cache, AGIconGeneration *token, NSUInteger budget, NSString *path,
                      size_t w, size_t h, BOOL dark, NSUInteger count) {
     CGImageRef baseline = AGCreateClassicTile(source, w, h, dark);
     NSData *expected = bytes(baseline);
@@ -29,15 +31,70 @@ static void exercise(NSCache *cache, NSObject *token, NSUInteger budget, NSStrin
     }
 }
 
+// Warm-hit control reproducing the previous two synchronized lookups. No
+// private catalog methods, no cache misses and no timing gate on shared CI.
+static BOOL oldAppearanceHit(id catalog, NSString *name, NSInteger mode) {
+    @synchronized(catalog) {
+        AGRefreshCatalogIfNeeded(catalog);
+        NSDictionary *cache = objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey);
+        if (![cache[name] boolValue]) return NO;
+    }
+    NSString *key = [NSString stringWithFormat:@"%@#app%ld", name, (long)mode];
+    @synchronized(catalog) {
+        AGRefreshCatalogIfNeeded(catalog);
+        NSDictionary *cache = objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey);
+        return [cache[key] boolValue];
+    }
+}
+
+static void timeAppearanceHits(id catalog) {
+    NSObject *old = [NSObject new];
+    objc_setAssociatedObject(old, &kIOS18HasStackCacheAssocKey,
+        @{@"logo": @YES, @"logo#app1": @YES}, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (unsigned run = 0; run < 6; ++run) {
+        clock_t start = clock();
+        unsigned hits = 0;
+        for (unsigned batch = 0; batch < 100; batch++) {
+            @autoreleasepool {
+                for (unsigned i = 0; i < 1000; i++)
+                    hits += run % 2 ? IOS18CatalogHasAppearanceStack(catalog, @"logo", 1)
+                                    : oldAppearanceHit(old, @"logo", 1);
+            }
+        }
+        assert(hits == 100000);
+        printf("Catalog %s 100000 hits %.3f ms CPU\n", run % 2 ? "packed" : "control",
+               (clock() - start) * 1000.0 / CLOCKS_PER_SEC);
+    }
+}
+
 static void checkCatalog(void) {
     NSObject *catalog = [NSObject new];
     IOS18CSIIndex *first = IOS18CSIIndexForCatalog(catalog);
     assert(first && first == IOS18CSIIndexForCatalog(catalog));
+    IOS18CSIRendition *root = [IOS18CSIRendition new];
+    root.layout = 0x3fb;
+    first.byName = @{@"logo.iconstack": @[root]};
+    first.appearances = @{@"UIAppearanceDark": @3, @"ISAppearanceTintable": @5};
+    first.presentAppearanceIDs = [NSSet setWithObject:@3];
+    // This literal name used to alias the dark answer for "logo".
+    assert(!IOS18CatalogHasIconStack(catalog, @"logo#app1"));
+    assert(IOS18CatalogHasAppearanceStack(catalog, @"logo", 1));
+    assert(IOS18CatalogHasAppearanceStack(catalog, @"logo", 0));
+    assert(!IOS18CatalogHasAppearanceStack(catalog, @"logo", 2));
+    assert(!IOS18CatalogHasIconStack(catalog, @"logo#app1"));
+    timeAppearanceHits(catalog);
+    NSDictionary *cache = objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey);
+    assert(cache.count == 2);
+    for (unsigned i = 0; i < 600; i++)
+        assert(!IOS18CatalogHasIconStack(catalog, [NSString stringWithFormat:@"missing%u", i]));
+    assert(cache.count <= 256);
+    assert(IOS18CatalogHasAppearanceStack(catalog, @"logo", 1));
     assert(!IOS18CatalogHasIconStack(catalog, @"absent"));
     assert(objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey));
     AGInvalidateCatalogs();
     assert(first != IOS18CSIIndexForCatalog(catalog));
     assert(!objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey));
+    assert(!IOS18CatalogHasAppearanceStack(catalog, @"logo", 1));
 }
 
 int main(void) {
@@ -54,7 +111,7 @@ int main(void) {
         NSUInteger budget = 4*1024*1024;
         cache.totalCostLimit = budget;
         cache.countLimit = 64;
-        NSObject *token = [NSObject new];
+        AGIconGeneration *token = [AGIconGeneration new];
         exercise(nil, token, budget, @"a", 180, 180, NO, 100);
         assert(loads == 100);
         loads = 0;
@@ -65,7 +122,7 @@ int main(void) {
         exercise(cache, token, budget, @"a", 180, 179, YES, 2);
         exercise(cache, token, budget, @"a", 179, 179, YES, 2);
         exercise(cache, token, budget, @"b", 179, 179, YES, 2);
-        exercise(cache, [NSObject new], budget, @"b", 179, 179, YES, 2);
+        exercise(cache, [AGIconGeneration new], budget, @"b", 179, 179, YES, 2);
         assert(loads == 6);
         [cache removeAllObjects];
         exercise(cache, token, budget, @"a", 180, 180, NO, 2);
@@ -75,6 +132,18 @@ int main(void) {
         for (int i = 0; i < 2; i++)
             assert(!AGCopyClassicTile(cache, budget, token, @"missing", 64, 64, YES, fixture));
         assert(loads == 11);
+        AGIconGeneration *next = [AGIconGeneration new];
+        [token markFailed:@"a"];
+        assert(!AGCopyClassicTile(cache, budget, token, @"a", 180, 180, NO, fixture));
+        assert(loads == 11);
+        exercise(cache, next, budget, @"a", 180, 180, NO, 2);
+        assert(loads == 12);
+        dispatch_apply(5000, dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^(size_t i) {
+            if ((i % 32) == 0) [token markFailed:@"late"];
+            assert(![next failed:@"late"]);
+            assert([token failed:@"a"]);
+        });
+        assert([token failed:@"late"]);
         CGImageRelease(source);
     }
 }

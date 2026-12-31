@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'tweak/**'
+      - 'tools/test_mirror_stream.c'
       - 'tools/test_layer_key.c'
       - 'tools/test_classic_tile.m'
       - 'tools/test_theme_package.py'
@@ -19,7 +20,7 @@ on:
       - 'tools/test_settings_schema.py'
       - '.github/workflows/build-tweak.yml'
   pull_request:
-    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events' ]
+    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events', 'perf/theme-coexistence' ]
   workflow_dispatch:
     inputs:
       runner:
@@ -39,6 +40,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Check bounded mirror I/O, short writes, interruptions and rollback
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_mirror_stream.c -o "$RUNNER_TEMP/test-stream"
+          "$RUNNER_TEMP/test-stream"
 
       - name: Verify CSI key matching, static tile reuse and catalog invalidation
         run: |
