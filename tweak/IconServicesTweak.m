@@ -149,31 +149,13 @@ static BOOL IOS18IsIconServicesAgentActive(void) {
 // retried on demand after two seconds. No timer runs while the app is idle.
 static os_unfair_lock sIconsIndexLock = OS_UNFAIR_LOCK_INIT;
 static IOS18ClassicIconIndex *sIconsIndex;
-static NSMutableSet<NSString *> *sCorruptIconPaths;
 static uint64_t sNextDirProbe;
 
 static void IOS18InvalidateClassicIconsIndex(void) {
     os_unfair_lock_lock(&sIconsIndexLock);
     sIconsIndex = nil;
-    [sCorruptIconPaths removeAllObjects];
     sNextDirProbe = 0;
     os_unfair_lock_unlock(&sIconsIndexLock);
-}
-
-static void IOS18MarkIconPathCorrupt(NSString *path) {
-    if (!path.length) return;
-    os_unfair_lock_lock(&sIconsIndexLock);
-    if (!sCorruptIconPaths) sCorruptIconPaths = [NSMutableSet set];
-    [sCorruptIconPaths addObject:path];
-    os_unfair_lock_unlock(&sIconsIndexLock);
-}
-
-static BOOL IOS18IsIconPathCorrupt(NSString *path) {
-    if (!path.length) return YES;
-    os_unfair_lock_lock(&sIconsIndexLock);
-    BOOL bad = [sCorruptIconPaths containsObject:path];
-    os_unfair_lock_unlock(&sIconsIndexLock);
-    return bad;
 }
 
 static NSArray<NSString *> *IOS18IconDirectories(void) {
@@ -342,8 +324,7 @@ static void IOS18ResetImageCaches(BOOL includePNGs) {
     [oldPNGs removeAllObjects];
 }
 
-static CGImageRef IOS18LoadPNGAtPath(NSString *path) CF_RETURNS_RETAINED {
-    if (!path.length || IOS18IsIconPathCorrupt(path)) return NULL;
+static CGImageRef IOS18LoadPNGAtPath(NSString *path, AGIconGeneration *generation) CF_RETURNS_RETAINED {
     NSUInteger maxBytes = kIOS18MaxImageCacheBudget;
     NSCache *cache = IOS18ImageCache(&sDecodedPNGs, YES, &maxBytes);
     IOS18CGImageBox *cached = [cache objectForKey:path];
@@ -353,7 +334,7 @@ static CGImageRef IOS18LoadPNGAtPath(NSString *path) CF_RETURNS_RETAINED {
     NSURL *url = [NSURL fileURLWithPath:path];
     CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
     if (!src) {
-        IOS18MarkIconPathCorrupt(path);
+        [generation markFailed:path];
         IOS18ISLogLevel(AGLogLevelWarn, @"Icon resource unavailable or unreadable; using system fallback.");
         return NULL;
     }
@@ -361,7 +342,7 @@ static CGImageRef IOS18LoadPNGAtPath(NSString *path) CF_RETURNS_RETAINED {
     CFRelease(src);
     if (!img || CGImageGetWidth(img) == 0 || CGImageGetHeight(img) == 0) {
         if (img) CGImageRelease(img);
-        IOS18MarkIconPathCorrupt(path);
+        [generation markFailed:path];
         IOS18ISLogLevel(AGLogLevelWarn, @"Corrupt icon PNG detected; falling back to system icon.");
         return NULL;
     }
@@ -550,7 +531,7 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 }
 
 @interface IOS18ClassicAppIconResource : NSObject
-@property (nonatomic, strong) NSObject *indexToken;
+@property (nonatomic, strong) AGIconGeneration *indexToken;
 @property (nonatomic, copy)   NSString *bundleIdentifier;
 @property (nonatomic, copy)   NSString *lightPath;
 @property (nonatomic, copy)   NSString *darkPath;
@@ -624,8 +605,8 @@ static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(IOS18C
     if (!index || !bid.length || [bid isEqualToString:@"com.apple.mobilecal"]) return nil;
     NSString *light = index.lightPaths[bid];
     NSString *dark = index.darkPaths[bid];
-    if (light && IOS18IsIconPathCorrupt(light)) light = nil;
-    if (dark && IOS18IsIconPathCorrupt(dark)) dark = nil;
+    if (light && [index.token failed:light]) light = nil;
+    if (dark && [index.token failed:dark]) dark = nil;
     if (!light && !dark) return nil;
 
     IOS18ClassicAppIconResource *res = [[IOS18ClassicAppIconResource alloc] init];
@@ -1663,7 +1644,7 @@ static void IOS18StartIconMonitors(void) {
     dispatch_once(&once, ^{
         // Event-driven memory pressure & power/thermal monitors (zero polling timers).
         AGInstallMemoryPressureMonitor(^(AGMemoryPressureLevel level) {
-            IOS18RefreshAdaptiveCacheLimits();
+            if (IOS18ISFeatOn(IOS18FeatIconPipelineMask)) IOS18RefreshAdaptiveCacheLimits();
             if (level >= AGMemPressureWarning) {
                 IOS18ResetImageCaches(level == AGMemPressureCritical);
                 if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
@@ -1674,7 +1655,7 @@ static void IOS18StartIconMonitors(void) {
         AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
             (void)lowPower;
             (void)thermal;
-            IOS18RefreshAdaptiveCacheLimits();
+            if (IOS18ISFeatOn(IOS18FeatIconPipelineMask)) IOS18RefreshAdaptiveCacheLimits();
         });
         // The monitor seeds the current power/thermal state without calling
         // its change callback. Honor that initial state before installing hooks.
@@ -1709,7 +1690,7 @@ static BOOL IOS18ISReloadPrefs(BOOL *external) {
         : IOS18MaskFromPrefsDictionary(dict, YES);
     *external = (mask & IOS18FeatExternalIcons) || (!mask && IOS18ExternalIcons(dict));
     uint32_t previous = atomic_exchange_explicit(&sISFeatureMask, mask, memory_order_relaxed);
-    IOS18RefreshAdaptiveCacheLimits();
+    if (mask & IOS18FeatIconPipelineMask) IOS18RefreshAdaptiveCacheLimits();
     return IOS18IconRenderingChanged(previous, mask) ||
            ((previous ^ mask) & IOS18FeatExternalIcons) != 0;
 }
@@ -1723,10 +1704,11 @@ static void IOS18UpdateIconCaches(BOOL force) {
         if (IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             IOS18EnsureIconHooksAndDyldRegistered();
         }
-        if (kIsIconServicesAgent) {
+        AGIconCacheAction action = AGIconAction(kIsIconServicesAgent, external, force, changed);
+        // Shared reconciliation already publishes immediately before exit.
+        if (kIsIconServicesAgent && action != AGIconsReconcileShared) {
             IOS18PublishAgentActiveState(IOS18ISFeatOn(IOS18FeatIconPipelineMask));
         }
-        AGIconCacheAction action = AGIconAction(kIsIconServicesAgent, external, force, changed);
         if (action == AGIconsUnchanged) return;
         AGInvalidateCatalogs();
         if (force || external || kIsIconServicesAgent) IOS18InvalidateClassicIconsIndex();

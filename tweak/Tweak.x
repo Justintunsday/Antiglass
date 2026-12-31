@@ -680,6 +680,24 @@ static void IOS18EnsureHooksInstalledForMask(uint32_t mask, uint32_t previous) {
     }
 }
 
+static void IOS18EnsureUIPowerMonitor(uint32_t mask) {
+    if (!AGNeedsUIPowerMonitor(kIsSystemShellProcess, mask)) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
+            if (kIsSystemShellProcess && AGStylesClock(IOS18RuntimeFeatureMask())) {
+                IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
+            }
+            if (lowPower) {
+                AGLogInfo("Performance", @"Low Power Mode enabled (thermal=%u).", (unsigned)thermal);
+            } else if (thermal >= AGThermalSerious) {
+                AGLogWarn("Performance", @"Elevated thermal state detected (thermal=%u).", (unsigned)thermal);
+            }
+        });
+    });
+    if (kIsSystemShellProcess && AGStylesClock(mask)) IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
+}
+
 static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
     if (IOS18PrefsFlagFileExists("disable")) return IOS18FeatNone;
     NSDictionary *dict = IOS18LoadValidatedPrefs(NULL);
@@ -810,31 +828,22 @@ static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
             if (kIsSystemShellProcess) IOS18SyncPrefsMirror();
             uint32_t nextMask = IOS18ComputeEffectiveMaskForProcess();
             uint32_t previous = atomic_exchange_explicit(&kIOS18FeatureMask, nextMask, memory_order_relaxed);
-            if (kIsSystemShellProcess && ((previous ^ nextMask) & IOS18FeatExternalIcons)) {
+            if (kIsSystemShellProcess && AGStylesClock(previous) && !AGStylesClock(nextMask)) {
                 IOS18ReleaseSpringBoardHomeCaches();
             }
             BOOL safeActive = atomic_load_explicit(&kAGSafeModeActive, memory_order_relaxed);
-            if (kIsSystemShellProcess) IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
+            IOS18EnsureUIPowerMonitor(nextMask);
             IOS18UpdateRegistryForMask(nextMask, safeActive);
             if (!safeActive && nextMask) {
                 IOS18EnsureHooksInstalledForMask(nextMask, previous);
             }
         });
 
-        // Event-driven memory pressure & power/thermal monitoring (zero polling timers).
-        AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
-            if (kIsSystemShellProcess) IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
-            if (lowPower) {
-                AGLogInfo("Performance", @"Low Power Mode enabled (thermal=%u).", (unsigned)thermal);
-            } else if (thermal >= AGThermalSerious) {
-                AGLogWarn("Performance", @"Elevated thermal state detected (thermal=%u).", (unsigned)thermal);
-            }
-        });
+        IOS18EnsureUIPowerMonitor(initialMask);
 
         // Only SpringBoard owns the UI cache and clears shared logs. The
         // separate IconServices library keeps its own per-process listeners.
         if (kIsSystemShellProcess) {
-            IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
             static int sReleaseCacheToken = 0;
             notify_register_dispatch(kIOS18ReleaseCachesNotify,
                                      &sReleaseCacheToken,

@@ -4,6 +4,34 @@
 #import <sys/stat.h>
 #import <unistd.h>
 #import <stdint.h>
+#import <stdatomic.h>
+
+// A failed decode belongs to the index which requested it. An old request
+// can finish after Refresh without blacklisting a newly installed PNG.
+@interface AGIconGeneration : NSObject {
+    atomic_bool _hasFailures;
+    NSMutableSet<NSString *> *_failedPaths;
+}
+- (BOOL)failed:(NSString *)path;
+- (void)markFailed:(NSString *)path;
+@end
+
+@implementation AGIconGeneration
+- (BOOL)failed:(NSString *)path {
+    if (!atomic_load_explicit(&_hasFailures, memory_order_acquire)) return NO;
+    @synchronized(self) {
+        return [_failedPaths containsObject:path];
+    }
+}
+- (void)markFailed:(NSString *)path {
+    if (!path.length) return;
+    @synchronized(self) {
+        if (!_failedPaths) _failedPaths = [NSMutableSet set];
+        [_failedPaths addObject:[path copy]];
+        atomic_store_explicit(&_hasFailures, true, memory_order_release);
+    }
+}
+@end
 
 // One immutable snapshot per successful probe. Providers hold only the token
 // and their paths, so a refresh can release the rest of an obsolete index.
@@ -11,7 +39,7 @@
 @property (nonatomic, readonly) NSString *directory;
 @property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *lightPaths;
 @property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *darkPaths;
-@property (nonatomic, readonly) NSObject *token;
+@property (nonatomic, readonly) AGIconGeneration *token;
 @property (nonatomic, readonly) uint64_t contentFingerprint;
 + (instancetype)indexForDirectories:(NSArray<NSString *> *)directories;
 - (NSString *)signature;
@@ -71,7 +99,7 @@ static NSDictionary<NSString *, NSString *> *IOS18IndexPNGs(NSString *directory,
         index->_directory = [directory copy];
         index->_lightPaths = light;
         index->_darkPaths = dark;
-        index->_token = [NSObject new];
+        index->_token = [AGIconGeneration new];
         index->_contentFingerprint = fp ^ (darkFP * 0x9e3779b97f4a7c15ULL);
         return index;
     }

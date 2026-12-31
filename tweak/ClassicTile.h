@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import "FlatStack.h"
+#import "IconIndex.h"
 
 @interface IOS18CGImageBox : NSObject
 @property (nonatomic, assign, readonly) CGImageRef image;
@@ -87,12 +88,12 @@ static CGImageRef AGCreateClassicTile(CGImageRef src, size_t pxW, size_t pxH,
 }
 
 // Loaders return a +1 CGImageRef, released by AGCopyClassicTile.
-typedef CGImageRef (*AGTileLoader)(NSString *);
+typedef CGImageRef (*AGTileLoader)(NSString *, AGIconGeneration *);
 
-static CGImageRef AGCopyClassicTile(NSCache *cache, NSUInteger budget, NSObject *token,
+static CGImageRef AGCopyClassicTile(NSCache *cache, NSUInteger budget, AGIconGeneration *token,
                                     NSString *path, size_t width, size_t height,
                                     BOOL dark, AGTileLoader load) CF_RETURNS_RETAINED {
-    if (!path.length) return NULL;
+    if (!path.length || [token failed:path]) return NULL;
     AGTileKey *key = nil;
     // Reserve room for other sizes. Dimensions are clamped to 16..1024.
     if (cache && token && width * height * 4 <= budget / 8) {
@@ -105,7 +106,7 @@ static CGImageRef AGCopyClassicTile(NSCache *cache, NSUInteger budget, NSObject 
         IOS18CGImageBox *hit = [cache objectForKey:key];
         if (hit.image) return CGImageRetain(hit.image);
     }
-    CGImageRef src = load(path);
+    CGImageRef src = load(path, token);
     if (!src) return NULL;
     CGImageRef result = AGCreateClassicTile(src, width, height, dark);
     CGImageRelease(src);
