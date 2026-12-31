@@ -483,12 +483,17 @@ static void IOS18SyncClassicIconsToSandboxMirror(void) {
 @end
 
 static void IOS18PurgeSpringBoardIconCaches(void) {
+    if (IOS18ExternalIcons(IOS18LoadValidatedPrefs(NULL))) {
+        IOS18ReleaseSpringBoardHomeCaches();
+        return;
+    }
     // Re-sync mirror on explicit refresh so deleted/replaced icons take effect immediately.
     if (kIsSystemShellProcess && IOS18FeatOn(IOS18FeatClassicSystemIcons)) {
         IOS18SyncClassicIconsToSandboxMirror();
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
+            if (IOS18FeatOn(IOS18FeatExternalIcons)) return;
             Class ctrlCls = NSClassFromString(@"SBIconController");
             if (!ctrlCls) return;
             id ctrl = [ctrlCls respondsToSelector:@selector(sharedInstanceIfExists)]
@@ -578,7 +583,7 @@ static void IOS18UpdateRegistryForMask(uint32_t mask, BOOL safeMode) {
     }
 }
 
-static void IOS18EnsureHooksInstalledForMask(uint32_t mask) {
+static void IOS18EnsureHooksInstalledForMask(uint32_t mask, uint32_t previous) {
     if (!mask || atomic_load_explicit(&kAGSafeModeActive, memory_order_relaxed)) return;
 
     BOOL searchCompat = kIsSpotlightProcess && (mask & IOS18FeatHomeSearchLibrary);
@@ -622,7 +627,7 @@ static void IOS18EnsureHooksInstalledForMask(uint32_t mask) {
 
     switch (kIOS18ProcKind) {
         case IOS18ProcSpringBoard: {
-            if (mask & IOS18FeatClassicSystemIcons) {
+            if (IOS18ShouldSyncIconMirror(previous, mask)) {
                 IOS18SyncClassicIconsToSandboxMirror();
             }
             if (mask & IOS18FeatIconPipelineMask) {
@@ -804,12 +809,15 @@ static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
             (void)token;
             if (kIsSystemShellProcess) IOS18SyncPrefsMirror();
             uint32_t nextMask = IOS18ComputeEffectiveMaskForProcess();
-            atomic_store_explicit(&kIOS18FeatureMask, nextMask, memory_order_relaxed);
+            uint32_t previous = atomic_exchange_explicit(&kIOS18FeatureMask, nextMask, memory_order_relaxed);
+            if (kIsSystemShellProcess && ((previous ^ nextMask) & IOS18FeatExternalIcons)) {
+                IOS18ReleaseSpringBoardHomeCaches();
+            }
             BOOL safeActive = atomic_load_explicit(&kAGSafeModeActive, memory_order_relaxed);
             if (kIsSystemShellProcess) IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
             IOS18UpdateRegistryForMask(nextMask, safeActive);
             if (!safeActive && nextMask) {
-                IOS18EnsureHooksInstalledForMask(nextMask);
+                IOS18EnsureHooksInstalledForMask(nextMask, previous);
             }
         });
 
@@ -859,7 +867,7 @@ static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
             return;
         }
 
-        IOS18EnsureHooksInstalledForMask(initialMask);
+        IOS18EnsureHooksInstalledForMask(initialMask, 0);
 
         AGLogInfo("Core", @"Initialization completed (version=%@, proc=%@, pid=%d, iOS=%s [%s], tier=%s, mask=0x%06x).",
                   kAGPackageVersionString, procName, (int)getpid(),

@@ -5,6 +5,9 @@ on:
     branches: [ main ]
     paths:
       - 'tweak/**'
+      - 'tools/test_layer_key.c'
+      - 'tools/test_classic_tile.m'
+      - 'tools/test_theme_package.py'
       - 'tools/test_clock_cache.c'
       - 'tools/test_icon_mask.c'
       - 'tools/test_icon_bevel.c'
@@ -16,7 +19,7 @@ on:
       - 'tools/test_settings_schema.py'
       - '.github/workflows/build-tweak.yml'
   pull_request:
-    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask' ]
+    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events' ]
   workflow_dispatch:
     inputs:
       runner:
@@ -36,6 +39,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Verify CSI key matching, static tile reuse and catalog invalidation
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_layer_key.c -o "$RUNNER_TEMP/test-layer"
+          "$RUNNER_TEMP/test-layer"
+          clang -Werror -O2 -fobjc-arc -fblocks -framework Foundation -framework CoreGraphics tools/test_classic_tile.m -o "$RUNNER_TEMP/test-tile"
+          "$RUNNER_TEMP/test-tile"
+          python3 tools/test_theme_package.py
 
       - name: Check clock cache budgets and synthetic render misses
         run: |
@@ -165,6 +176,7 @@ jobs:
             for resource in Root.plist zh-Hans.lproj/Antiglass.strings; do
               plutil -lint "$(dirname "$prefbin")/$resource"
             done
+            python3 ../tools/test_theme_package.py "$RUNNER_TEMP/check-$tag" "$(dirname "$prefbin")" "$arch"
             lipo -info "$prefbin"
             lipo "$prefbin" -verify_arch arm64 arm64e
             lipo "$prefbin" -thin arm64e -output "$RUNNER_TEMP/$tag-AntiglassPrefs.arm64e"
