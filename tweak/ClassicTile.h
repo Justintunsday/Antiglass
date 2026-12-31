@@ -86,7 +86,8 @@ static CGImageRef AGCreateClassicTile(CGImageRef src, size_t pxW, size_t pxH,
     return outCG;
 }
 
-typedef CGImageRef (*AGTileLoader)(NSString *) CF_RETURNS_RETAINED;
+// Loaders return a +1 CGImageRef, released by AGCopyClassicTile.
+typedef CGImageRef (*AGTileLoader)(NSString *);
 
 static CGImageRef AGCopyClassicTile(NSCache *cache, NSUInteger budget, NSObject *token,
                                     NSString *path, size_t width, size_t height,
