@@ -41,7 +41,7 @@ static NSString *AGBuildSettingsEnglishReport(NSDictionary *values, UIView *view
 @interface AGSettingsPanel : UITableViewController
 @property(nonatomic) BOOL compact;
 @property(nonatomic,copy) NSArray *groups;
-@property(nonatomic,strong) NSMutableDictionary *values;
+@property(nonatomic,strong) NSDictionary *values;
 @end
 
 @implementation AGSettingsPanel
@@ -150,23 +150,24 @@ static NSString *AGBuildSettingsEnglishReport(NSDictionary *values, UIView *view
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (BOOL)saveValues:(NSMutableDictionary *)next {
-    if ([self.values isEqual:next]) return YES;
-    if (!IOS18SaveValidatedPrefs(next, YES)) {
+- (BOOL)commitEdits:(NSDictionary *)edits refresh:(BOOL)refresh {
+    BOOL stale;
+    NSDictionary *next = AGCommitEdits(edits, self.values, &stale);
+    if (!next) {
+        [self reloadPrefsFromDisk];
+        [self.tableView reloadData];
         [self presentNoticeWithTitle:AGText(@"Couldn’t Save Settings")
                              message:AGText(@"Check the permissions on the preferences file.")];
         return NO;
     }
-    IOS18PostPrefsChange(self.values, next);
     self.values = next;
+    if (stale || refresh) [self.tableView reloadData];
     return YES;
 }
 
 - (void)change:(UISwitch *)sender {
     if (!sender.accessibilityIdentifier.length) return;
-    NSMutableDictionary *next = self.values.mutableCopy ?: [NSMutableDictionary dictionary];
-    next[sender.accessibilityIdentifier] = @(sender.on);
-    if (![self saveValues:next]) sender.on = !sender.on;
+    [self commitEdits:@{sender.accessibilityIdentifier: @(sender.on)} refresh:NO];
 }
 
 - (void)applyChanges { [self confirmReset:NO]; }
@@ -182,13 +183,13 @@ static NSString *AGBuildSettingsEnglishReport(NSDictionary *values, UIView *view
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         if (reset) {
-            NSDictionary *previous = [s.values copy] ?: @{};
+            NSDictionary *previous = IOS18LoadValidatedPrefs(NULL);
             if (!IOS18ResetValidatedPrefs(YES)) {
                 [s presentNoticeWithTitle:AGText(@"Couldn’t Save Settings")
                                   message:AGText(@"Check the permissions on the preferences file.")];
                 return;
             }
-            s.values = [NSMutableDictionary dictionary];
+            s.values = @{};
             IOS18PostPrefsChange(previous, s.values);
             [s.tableView reloadData];
         } else {
@@ -210,9 +211,7 @@ static NSString *AGBuildSettingsEnglishReport(NSDictionary *values, UIView *view
                                                 handler:^(__unused UIAlertAction *act) {
             __strong typeof(weakSelf) s = weakSelf;
             if (!s) return;
-            NSMutableDictionary *next = s.values.mutableCopy ?: [NSMutableDictionary dictionary];
-            next[@"performanceProfile"] = @(i);
-            if ([s saveValues:next]) [s.tableView reloadData];
+            [s commitEdits:@{@"performanceProfile": @(i)} refresh:YES];
         }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:AGText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -265,13 +264,7 @@ static NSString *AGBuildSettingsEnglishReport(NSDictionary *values, UIView *view
 }
 
 - (void)resetCompatibilitySettings {
-    NSMutableDictionary *next = self.values.mutableCopy ?: [NSMutableDictionary dictionary];
-    for (NSString *k in @[@"autoAdaptation", @"safeModeEnabled", @"performanceProfile",
-                          @"followLowPowerMode", @"adaptiveCacheBudget", @"excludedBundleIDs"]) {
-        [next removeObjectForKey:k];
-    }
-    if ([self saveValues:next]) {
-        [self.tableView reloadData];
+    if ([self commitEdits:AGCompatibilityResetEdits() refresh:YES]) {
         [self presentNoticeWithTitle:AGText(@"Compatibility Settings Reset")
                              message:AGText(@"Compatibility and performance preferences were restored to defaults.")];
     }

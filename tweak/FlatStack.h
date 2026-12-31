@@ -107,7 +107,8 @@ static CGColorSpaceRef IOS18DeviceGraySpace(void) {
 @property (nonatomic, copy)   NSString *name;
 @property (nonatomic, assign) uint16_t layout;
 @property (nonatomic, assign) uint16_t appearanceID;
-@property (nonatomic, assign) uint16_t identifier;
+// One-based position in the owning index. Zero uses the uncached path.
+@property (nonatomic, assign) uint32_t ordinal;
 @property (nonatomic, assign) uint32_t width;
 @property (nonatomic, assign) uint32_t height;
 @end
@@ -132,9 +133,25 @@ static CGColorSpaceRef IOS18DeviceGraySpace(void) {
 @property (nonatomic, strong) NSDictionary<NSString *, NSArray<IOS18CSIRendition *> *> *byName;
 @property (nonatomic, strong) NSDictionary<NSNumber *, NSArray<IOS18CSIRendition *> *> *byIdentifier;
 @property (nonatomic, strong) NSSet<NSNumber *> *presentAppearanceIDs;
+// The index owns plans. A node never retains its descendants, even for cyclic
+// or self-referential input. No image, catalog or drawing context is cached.
+@property (nonatomic, strong) NSCache<NSNumber *, id> *plans;
 @end
 @implementation IOS18CSIIndex
 @end
+
+static NSCache<NSNumber *, id> *AGCreateCSIPlanCache(void) {
+    NSCache *cache = [NSCache new];
+    cache.countLimit = 64;
+    cache.totalCostLimit = 1024; // units of one child pointer or 16 per gradient
+    return cache;
+}
+
+// Stack/group nodes and gradient nodes have disjoint layouts. An appearance
+// is the effective ID after fallback, independent of scale and canvas size.
+static inline NSNumber *AGCSIPlanKey(IOS18CSIRendition *node, uint16_t appID) {
+    return node.ordinal ? @(((uint64_t)node.ordinal << 16) | appID) : nil;
+}
 
 typedef struct {
     size_t width;
@@ -235,6 +252,7 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
             NSMutableDictionary<NSString *, NSMutableArray<IOS18CSIRendition *> *> *byName = [NSMutableDictionary dictionary];
             NSMutableDictionary<NSNumber *, NSMutableArray<IOS18CSIRendition *> *> *byIdent = [NSMutableDictionary dictionary];
             NSMutableSet<NSNumber *> *presentApps = [NSMutableSet set];
+            __block BOOL hasStack = NO;
             @try {
                 SEL selEnum = NSSelectorFromString(@"enumerateKeysAndObjectsUsingBlock:");
                 if ([storage respondsToSelector:selEnum]) {
@@ -261,7 +279,8 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
                         r.key = [NSData dataWithBytes:keyList length:n * 4];
                         r.layout = IOS18ReadU16(bytes + 0x24);
                         r.appearanceID = appID;
-                        r.identifier = ident;
+                        if (r.layout == 0x3fb) hasStack = YES;
+                        if (rends.count < UINT32_MAX) r.ordinal = (uint32_t)rends.count + 1;
                         r.width = IOS18ReadU32(bytes + 0x0c);
                         r.height = IOS18ReadU32(bytes + 0x10);
                         // Bitmaps are fetched from the theme store by key at draw time.
@@ -301,6 +320,7 @@ static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
                     ((void (*)(id, SEL, id))objc_msgSend)(storage, selEnum, enumBlock);
                 }
             } @catch (__unused NSException *e) {}
+            if (hasStack) idx.plans = AGCreateCSIPlanCache();
             idx.renditions = rends;
             idx.byName = byName;
             idx.byIdentifier = byIdent;
@@ -579,33 +599,27 @@ static CGColorRef IOS18CreateCSIColor(IOS18CSIRendition *rend) CF_RETURNS_RETAIN
     return col;
 }
 
-static BOOL IOS18DrawCSIFill(CGContextRef ctx,
-                             IOS18CSIIndex *idx,
-                             NSString *fillName,
-                             uint16_t appID,
-                             CGRect rect,
-                             BOOL isBackground) {
-    if (!ctx || !idx || !fillName.length || CGRectIsEmpty(rect)) return NO;
-    IOS18CSIRendition *rend = IOS18FindByName(idx, fillName, appID);
-    if (!rend) return NO;
+// Retain only the immutable, size-independent result of color matching and
+// gradient construction. A fill may be used as both a background and a mask.
+@interface AGCSIGradient : NSObject {
+@public
+    CGGradientRef gradient;
+    CGPoint start, end;
+}
+@end
+@implementation AGCSIGradient
+- (void)dealloc { if (gradient) CGGradientRelease(gradient); }
+@end
 
-    if (rend.layout != 0x3fd) {
-        CGColorRef col = IOS18CreateCSIColor(rend);
-        if (!col) return NO;
-        CGContextSetFillColorWithColor(ctx, col);
-        CGContextFillRect(ctx, rect);
-        CGColorRelease(col);
-        return YES;
-    }
-
+static AGCSIGradient *AGBuildCSIGradient(IOS18CSIIndex *idx, IOS18CSIRendition *rend, uint16_t appID) {
     // Parse gradient rendition (ARGG / ARGA / ARGN)
     NSData *csi = rend.csi;
-    if (!csi || csi.length < 0xc4) return NO;
+    if (!csi || csi.length < 0xc4) return nil;
     const uint8_t *base = (const uint8_t *)csi.bytes;
     uint32_t infoLen = IOS18ReadU32(base + 0xa8);
     uint32_t payLen  = IOS18ReadU32(base + 0xb4);
     size_t payOff = (size_t)0xb8 + infoLen;
-    if (payOff + payLen > csi.length || payLen < 0x0c) return NO;
+    if (payOff + payLen > csi.length || payLen < 0x0c) return nil;
 
     const uint8_t *p = base + payOff;
     const uint8_t *pend = p + payLen;
@@ -618,7 +632,7 @@ static BOOL IOS18DrawCSIFill(CGContextRef ctx,
     size_t hdrSize = 0;
 
     if (magic == 0x47475241u) { // 'ARGG'
-        if (payLen < 0x20) return NO;
+        if (payLen < 0x20) return nil;
         startPt = CGPointMake((CGFloat)IOS18ReadF32(p + 0x10), (CGFloat)IOS18ReadF32(p + 0x14));
         endPt   = CGPointMake((CGFloat)IOS18ReadF32(p + 0x18), (CGFloat)IOS18ReadF32(p + 0x1c));
         hdrSize = 0x20;
@@ -627,7 +641,7 @@ static BOOL IOS18DrawCSIFill(CGContextRef ctx,
     } else if (magic == 0x4e475241u) { // 'ARGN'
         hdrSize = 0x10;
     } else {
-        return NO;
+        return nil;
     }
 
     NSMutableArray *colors = [NSMutableArray array];
@@ -642,13 +656,13 @@ static BOOL IOS18DrawCSIFill(CGContextRef ctx,
         NSString *cname = [[NSString alloc] initWithBytes:sbytes length:actual encoding:NSUTF8StringEncoding];
         IOS18CSIRendition *crend = IOS18FindByName(idx, cname, appID);
         CGColorRef c = crend ? IOS18CreateCSIColor(crend) : NULL;
-        if (!c) return NO;
+        if (!c) return nil;
         [colors addObject:(__bridge id)c];
         CGColorRelease(c);
         [stops addObject:@((double)loc)];
         sp = sbytes + slen;
     }
-    if (colors.count == 0) return NO;
+    if (colors.count == 0) return nil;
 
     NSMutableArray *drawColors = [NSMutableArray array];
     CGFloat locs[16] = {0};
@@ -690,7 +704,7 @@ static BOOL IOS18DrawCSIFill(CGContextRef ctx,
 
         CGFloat dcomps[4] = {(CGFloat)dr, (CGFloat)dg, (CGFloat)db, (CGFloat)a};
         CGColorRef derivedCol = CGColorCreate(IOS18ExtSRGBSpace(), dcomps);
-        if (!derivedCol) return NO;
+        if (!derivedCol) return nil;
 
         if (stopDerived < stopBase) {
             locs[0] = (CGFloat)stopDerived;
@@ -716,6 +730,49 @@ static BOOL IOS18DrawCSIFill(CGContextRef ctx,
         startPt = CGPointMake(0.0, 0.0);
         endPt   = CGPointMake(0.0, 1.0);
     }
+    CGGradientRef grad = CGGradientCreateWithColors(IOS18ExtSRGBSpace(), (__bridge CFArrayRef)drawColors, locs);
+    if (!grad) return nil;
+
+    AGCSIGradient *plan = [AGCSIGradient new];
+    plan->gradient = grad;
+    plan->start = startPt;
+    plan->end = endPt;
+    return plan;
+}
+
+static AGCSIGradient *AGGradientForRendition(IOS18CSIIndex *idx, IOS18CSIRendition *rend, uint16_t appID) {
+    NSCache *cache = idx.plans;
+    NSNumber *key = cache ? AGCSIPlanKey(rend, appID) : nil;
+    AGCSIGradient *plan = key ? [cache objectForKey:key] : nil;
+    if (!plan) {
+        plan = AGBuildCSIGradient(idx, rend, appID);
+        if (plan && key) [cache setObject:plan forKey:key cost:16];
+    }
+    return plan;
+}
+
+static BOOL IOS18DrawCSIFill(CGContextRef ctx,
+                             IOS18CSIIndex *idx,
+                             NSString *fillName,
+                             uint16_t appID,
+                             CGRect rect,
+                             BOOL isBackground) {
+    if (!ctx || !idx || !fillName.length || CGRectIsEmpty(rect)) return NO;
+    IOS18CSIRendition *rend = IOS18FindByName(idx, fillName, appID);
+    if (!rend) return NO;
+
+    if (rend.layout != 0x3fd) {
+        CGColorRef col = IOS18CreateCSIColor(rend);
+        if (!col) return NO;
+        CGContextSetFillColorWithColor(ctx, col);
+        CGContextFillRect(ctx, rect);
+        CGColorRelease(col);
+        return YES;
+    }
+
+    __attribute__((objc_precise_lifetime)) AGCSIGradient *plan = AGGradientForRendition(idx, rend, appID);
+    if (!plan) return NO;
+    CGPoint startPt = plan->start, endPt = plan->end;
     if (isBackground) {
         if (startPt.y > endPt.y) {
             startPt = CGPointMake(0.0, 0.90);
@@ -726,19 +783,15 @@ static BOOL IOS18DrawCSIFill(CGContextRef ctx,
         }
     }
 
-    CGGradientRef grad = CGGradientCreateWithColors(IOS18ExtSRGBSpace(), (__bridge CFArrayRef)drawColors, locs);
-    if (!grad) return NO;
-
     CGPoint p0 = CGPointMake(CGRectGetMinX(rect) + startPt.x * CGRectGetWidth(rect),
                              CGRectGetMinY(rect) + startPt.y * CGRectGetHeight(rect));
     CGPoint p1 = CGPointMake(CGRectGetMinX(rect) + endPt.x   * CGRectGetWidth(rect),
                              CGRectGetMinY(rect) + endPt.y   * CGRectGetHeight(rect));
     CGContextSaveGState(ctx);
     CGContextClipToRect(ctx, rect);
-    CGContextDrawLinearGradient(ctx, grad, p0, p1,
+    CGContextDrawLinearGradient(ctx, plan->gradient, p0, p1,
                                 kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
     CGContextRestoreGState(ctx);
-    CGGradientRelease(grad);
     return YES;
 }
 
@@ -958,6 +1011,40 @@ static BOOL IOS18DrawCSIElement(CGContextRef ctx,
     return ok;
 }
 
+// NSNull denotes an authored shine layer. A missing child still fails the
+// draw so that IconServices can fall back to its original renderer.
+static id AGDrawableChild(IOS18CSIIndex *idx, IOS18CSILayerRef *ref, uint16_t appID) {
+    IOS18CSIRendition *child = IOS18ResolveLayerRef(idx, ref.keyList, appID);
+    if (child.name.length) {
+        NSString *lower = [child.name lowercaseString];
+        if ([lower hasSuffix:@".shine"] || [lower hasSuffix:@"_shine"] || [lower isEqualToString:@"shine"])
+            return NSNull.null;
+    }
+    return child;
+}
+
+// Cache only complete plans for ordinary stacks. nil requests direct lookup.
+// An empty result for a nonempty stack signals an unresolved reference. The
+// caller discards that entire draw, without repeating the same failed search.
+static NSArray *AGResolvedChildren(IOS18CSIIndex *idx, IOS18CSIRendition *node,
+                                    NSArray<IOS18CSILayerRef *> *refs, uint16_t appID) {
+    NSCache *cache = idx.plans;
+    if (!cache || !refs.count || refs.count > 128) return nil;
+    NSNumber *key = AGCSIPlanKey(node, appID);
+    if (!key) return nil;
+    NSArray *hit = [cache objectForKey:key];
+    if (hit) return hit;
+
+    NSMutableArray *children = [NSMutableArray arrayWithCapacity:refs.count];
+    for (IOS18CSILayerRef *ref in refs) {
+        id child = AGDrawableChild(idx, ref, appID);
+        if (!child) return @[];
+        [children addObject:child];
+    }
+    [cache setObject:children forKey:key cost:children.count];
+    return children;
+}
+
 static BOOL IOS18DrawCSINode(CGContextRef ctx,
                              const IOS18StackCanvas *canvas,
                              id catalog,
@@ -973,21 +1060,17 @@ static BOOL IOS18DrawCSINode(CGContextRef ctx,
         refs = node.layerRefs;
     }
     BOOL allOK = YES;
-
+    NSArray *children = AGResolvedChildren(idx, node, refs, appID);
+    if (children && !children.count) return NO;
+    NSUInteger position = 0;
     for (IOS18CSILayerRef *ref in refs) {
-        IOS18CSIRendition *child = IOS18ResolveLayerRef(idx, ref.keyList, appID);
-        if (!child) {
+        id resolved = children ? children[position++] : AGDrawableChild(idx, ref, appID);
+        if (!resolved) {
             allOK = NO;
             continue;
         }
-
-        // Skip baked shine/specular groups or layers
-        if (child.name.length > 0) {
-            NSString *lower = [child.name lowercaseString];
-            if ([lower hasSuffix:@".shine"] || [lower hasSuffix:@"_shine"] || [lower isEqualToString:@"shine"]) {
-                continue;
-            }
-        }
+        if (resolved == NSNull.null) continue;
+        IOS18CSIRendition *child = resolved;
 
         CGRect frame = (ref.frame.size.width > 0.0 && ref.frame.size.height > 0.0)
             ? ref.frame : canvas->canvasRect;

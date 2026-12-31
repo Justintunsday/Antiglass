@@ -179,9 +179,9 @@ static inline BOOL IOS18WritePrefsMirror(NSData *data, NSString *path) {
 
 // Unified validated loader shared by SettingsPanel, AntiglassRootListController, and runtime readers.
 // Falls back to mirror if canonical is absent or corrupt, never crashes on malformed plists.
-static inline NSMutableDictionary<NSString *, id> *IOS18LoadValidatedPrefsAtPaths(NSString *canonical,
-                                                                                  NSString *mirror,
-                                                                                  BOOL *outCanonicalCorrupt) {
+static inline NSDictionary<NSString *, id> *IOS18LoadValidatedPrefsAtPaths(NSString *canonical,
+                                                                          NSString *mirror,
+                                                                          BOOL *outCanonicalCorrupt) {
     BOOL corrupt = NO;
     NSDictionary *disk = IOS18ReadPlistDictionarySafe(canonical, &corrupt);
     if (outCanonicalCorrupt) *outCanonicalCorrupt = corrupt;
@@ -191,22 +191,23 @@ static inline NSMutableDictionary<NSString *, id> *IOS18LoadValidatedPrefsAtPath
         // A damaged store is not proof that the user opted back into icon
         // replacement. Preserve ordinary defaults on a clean first install.
         if (!disk && (corrupt || mirrorCorrupt))
-            return [@{@"preferSnowBoardIcons": @YES} mutableCopy];
+            return @{@"preferSnowBoardIcons": @YES};
     }
-    return disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
+    // Consumers read an immutable snapshot. Copy only when an edit changes it.
+    return disk ?: @{};
 }
 
-static inline NSMutableDictionary<NSString *, id> *IOS18LoadValidatedPrefs(BOOL *outCanonicalCorrupt) {
+static inline NSDictionary<NSString *, id> *IOS18LoadValidatedPrefs(BOOL *outCanonicalCorrupt) {
     return IOS18LoadValidatedPrefsAtPaths(kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath, outCanonicalCorrupt);
 }
 
 // Unified validated saver shared by BOTH settings panels.
 // Checks canonical write, mirror consistency, and optional CFPreferences sync.
 // Returns YES only if durable storage actually succeeded without creating a divergent mirror.
-static inline BOOL IOS18SaveValidatedPrefsAtPaths(NSDictionary *dict,
-                                                  NSString *canonical,
-                                                  NSString *mirror,
-                                                  BOOL syncCFPrefs) {
+static inline BOOL AGStorePrefsAtPaths(NSDictionary *dict, NSArray *removed,
+                                      NSString *canonical, NSString *mirror,
+                                      BOOL syncCFPrefs, BOOL *needsRepair) {
+    if (needsRepair) *needsRepair = NO;
     NSData *data = IOS18SerializePrefs(dict);
     if (!data.length) return NO;
 
@@ -228,7 +229,7 @@ static inline BOOL IOS18SaveValidatedPrefsAtPaths(NSDictionary *dict,
 
     if (canonicalSaved && syncCFPrefs) {
         CFPreferencesSetMultiple((__bridge CFDictionaryRef)dict,
-                                 NULL,
+                                 (__bridge CFArrayRef)removed,
                                  (__bridge CFStringRef)kIOS18PrefsDomain,
                                  kCFPreferencesCurrentUser,
                                  kCFPreferencesAnyHost);
@@ -242,12 +243,16 @@ static inline BOOL IOS18SaveValidatedPrefsAtPaths(NSDictionary *dict,
 
     // App-specific edits normally bypass SpringBoard. Preserve its existing
     // repair path if the canonical save succeeded but the mirror failed.
-    if (canonicalSaved && !mirrored && syncCFPrefs) notify_post(kIOS18PrefsChangedNotify);
+    if (needsRepair) *needsRepair = canonicalSaved && !mirrored;
     return canonicalSaved || (mirrored && !canonicalExistsAndValid);
 }
 
-static inline BOOL IOS18SaveValidatedPrefs(NSDictionary *dict, BOOL syncCFPrefs) {
-    return IOS18SaveValidatedPrefsAtPaths(dict, kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath, syncCFPrefs);
+static inline BOOL IOS18SaveValidatedPrefsAtPaths(NSDictionary *dict, NSString *canonical,
+                                                  NSString *mirror, BOOL syncCFPrefs) {
+    BOOL repair;
+    BOOL ok = AGStorePrefsAtPaths(dict, nil, canonical, mirror, syncCFPrefs, &repair);
+    if (ok && repair && syncCFPrefs) notify_post(kIOS18PrefsChangedNotify);
+    return ok;
 }
 
 // Unified validated reset shared by both settings panels.
@@ -388,8 +393,8 @@ static inline BOOL AGAcceptIconUpdate(BOOL yieldOnly, NSDictionary *saved) {
     return !yieldOnly || IOS18ExternalIcons(saved);
 }
 
-static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *after) {
-    const char *channel = AGLocalPrefsChannel(before, after);
+static inline void AGNotifyPrefsChange(NSDictionary *before, NSDictionary *after, BOOL repairMirror) {
+    const char *channel = repairMirror ? NULL : AGLocalPrefsChannel(before, after);
     if (channel && notify_post(channel) == NOTIFY_STATUS_OK) return;
     notify_post(kIOS18PrefsChangedNotify);
     uint32_t oldIcons = IOS18IconPreferences(before);
@@ -407,6 +412,50 @@ static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *afte
     }
     // Yield immediately. Returning ownership still follows explicit Apply.
     if (yield) notify_post(kAGYieldIconsNotify);
+}
+
+static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *after) {
+    AGNotifyPrefsChange(before, after, NO);
+}
+
+// Both Settings controllers run on the main thread. A visible panel can outlive
+// another panel's save, so always apply the user's explicit edits to disk state.
+// NSNull requests removal, including from CFPreferences. No writes on a match.
+static inline NSDictionary *AGCommitEditsAtPaths(NSDictionary *edits, NSDictionary *displayed,
+                                                 NSString *canonical, NSString *mirror,
+                                                 BOOL syncCFPrefs, BOOL *stale) {
+    NSDictionary *current = IOS18LoadValidatedPrefsAtPaths(canonical, mirror, NULL);
+    if (stale) *stale = ![current isEqual:displayed];
+    NSMutableDictionary *next = nil;
+    NSMutableArray *removed = nil;
+    for (NSString *key in edits) {
+        id value = edits[key] == NSNull.null ? nil : edits[key];
+        id old = current[key];
+        if (old == value || [old isEqual:value]) continue;
+        if (!next) next = [current mutableCopy];
+        if (value) {
+            next[key] = value;
+        } else {
+            [next removeObjectForKey:key];
+            if (!removed) removed = [NSMutableArray array];
+            [removed addObject:key];
+        }
+    }
+    if (!next) return current;
+    BOOL repair;
+    if (!AGStorePrefsAtPaths(next, removed, canonical, mirror, syncCFPrefs, &repair)) return nil;
+    AGNotifyPrefsChange(current, next, repair);
+    return next;
+}
+
+static inline NSDictionary *AGCommitEdits(NSDictionary *edits, NSDictionary *displayed, BOOL *stale) {
+    return AGCommitEditsAtPaths(edits, displayed, kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath, YES, stale);
+}
+
+static inline NSDictionary *AGCompatibilityResetEdits(void) {
+    return @{@"autoAdaptation": NSNull.null, @"safeModeEnabled": NSNull.null,
+             @"performanceProfile": NSNull.null, @"followLowPowerMode": NSNull.null,
+             @"adaptiveCacheBudget": NSNull.null, @"excludedBundleIDs": NSNull.null};
 }
 
 // Only the agent listens for Apply. Compare against its running configuration
