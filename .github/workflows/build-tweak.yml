@@ -8,6 +8,7 @@ on:
       - 'tools/test_mirror_stream.c'
       - 'tools/test_layer_key.c'
       - 'tools/test_classic_tile.m'
+      - 'tools/test_stack_plans.m'
       - 'tools/test_theme_package.py'
       - 'tools/test_clock_cache.c'
       - 'tools/test_icon_mask.c'
@@ -20,7 +21,7 @@ on:
       - 'tools/test_settings_schema.py'
       - '.github/workflows/build-tweak.yml'
   pull_request:
-    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events', 'perf/theme-coexistence', 'perf/catalog-and-mirror' ]
+    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events', 'perf/theme-coexistence', 'perf/catalog-and-mirror', 'perf/scoped-preference-events' ]
   workflow_dispatch:
     inputs:
       runner:
@@ -40,6 +41,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - name: Check bounded mirror I/O, short writes, interruptions and rollback
         run: |
@@ -53,6 +56,27 @@ jobs:
           clang -Werror -O2 -fobjc-arc -fblocks -framework Foundation -framework CoreGraphics tools/test_classic_tile.m -o "$RUNNER_TEMP/test-tile"
           "$RUNNER_TEMP/test-tile"
           python3 tools/test_theme_package.py
+
+      - name: Compare generated stack pixels, gradient builds and layer lookups
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          flags=(-Werror -O2 -fobjc-arc -fblocks -framework Foundation -framework CoreGraphics)
+          if [[ "$GITHUB_BASE_REF" == "perf/scoped-preference-events" ]]; then
+            mkdir -p "$RUNNER_TEMP/reference"
+            for header in FlatStack.h LayerKey.h IconMaskBounds.h; do
+              git show "$BASE_SHA:tweak/$header" > "$RUNNER_TEMP/reference/$header"
+            done
+            clang "${flags[@]}" -DAG_REFERENCE -I"$RUNNER_TEMP/reference" tools/test_stack_plans.m -o "$RUNNER_TEMP/stack-ref"
+            "$RUNNER_TEMP/stack-ref" "$RUNNER_TEMP/ref.bgra"
+          fi
+          clang "${flags[@]}" -Itweak tools/test_stack_plans.m -o "$RUNNER_TEMP/stack"
+          "$RUNNER_TEMP/stack" "$RUNNER_TEMP/current.bgra"
+          if [[ "$GITHUB_BASE_REF" == "perf/scoped-preference-events" ]]; then
+            cmp "$RUNNER_TEMP/ref.bgra" "$RUNNER_TEMP/current.bgra"
+            echo "Matched all BGRA bytes against $BASE_SHA"
+          fi
 
       - name: Check clock cache budgets and synthetic render misses
         run: |

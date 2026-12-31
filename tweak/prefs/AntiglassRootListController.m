@@ -65,10 +65,10 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
 }
 
 @implementation AntiglassRootListController {
-    NSMutableDictionary<NSString *, id> *_prefs;
+    NSDictionary<NSString *, id> *_prefs;
 }
 
-- (NSMutableDictionary<NSString *, id> *)_loadPrefsDict {
+- (NSDictionary<NSString *, id> *)_loadPrefsDict {
     return IOS18LoadValidatedPrefs(NULL);
 }
 
@@ -80,15 +80,18 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-- (BOOL)_savePrefsDict:(NSMutableDictionary<NSString *, id> *)next {
-    if ([_prefs isEqual:next]) return YES;
-    if (!IOS18SaveValidatedPrefs(next, YES)) {
+- (BOOL)_agCommitEdits:(NSDictionary *)edits refresh:(BOOL)refresh {
+    BOOL stale;
+    NSDictionary *next = AGCommitEdits(edits, _prefs, &stale);
+    if (!next) {
+        _prefs = [self _loadPrefsDict];
+        [self reloadSpecifiers];
         [self _presentNoticeWithTitle:AGText(@"Couldn’t Save Settings")
                               message:AGText(@"Check the permissions on the preferences file.")];
         return NO;
     }
-    IOS18PostPrefsChange(_prefs ?: @{}, next);
     _prefs = next;
+    if (stale || refresh) [self reloadSpecifiers];
     return YES;
 }
 
@@ -118,7 +121,7 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    NSMutableDictionary *latest = [self _loadPrefsDict];
+    NSDictionary *latest = [self _loadPrefsDict];
     if (_prefs && ![_prefs isEqual:latest]) {
         _prefs = latest;
         [self reloadSpecifiers];
@@ -138,19 +141,8 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    if (!_prefs) _prefs = [self _loadPrefsDict];
     NSString *key = [specifier propertyForKey:@"key"];
-    if (!key.length) return;
-
-    if ((_prefs[key] == value) || [_prefs[key] isEqual:value]) return;
-    NSMutableDictionary *next = _prefs.mutableCopy ?: [NSMutableDictionary dictionary];
-    if (value) next[key] = value;
-    else [next removeObjectForKey:key];
-
-    if (![self _savePrefsDict:next]) {
-        // Revert UI control state on persistence failure so switches never misreport saved state.
-        [self reloadSpecifiers];
-    }
+    if (key.length) [self _agCommitEdits:@{key: value ?: NSNull.null} refresh:NO];
 }
 
 - (NSString *)_localizedProfileTitle:(AGPerformanceProfile)profile {
@@ -176,9 +168,7 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
                                                 handler:^(__unused UIAlertAction *act) {
             __strong typeof(weakSelf) s = weakSelf;
             if (!s) return;
-            NSMutableDictionary *next = s->_prefs.mutableCopy ?: [NSMutableDictionary dictionary];
-            next[@"performanceProfile"] = @(i);
-            [s _savePrefsDict:next];
+            [s _agCommitEdits:@{@"performanceProfile": @(i)} refresh:NO];
         }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:AGText(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -233,14 +223,7 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
 }
 
 - (void)resetCompatibilitySettings {
-    if (!_prefs) _prefs = [self _loadPrefsDict];
-    NSMutableDictionary *next = _prefs.mutableCopy ?: [NSMutableDictionary dictionary];
-    for (NSString *k in @[@"autoAdaptation", @"safeModeEnabled", @"performanceProfile",
-                          @"followLowPowerMode", @"adaptiveCacheBudget", @"excludedBundleIDs"]) {
-        [next removeObjectForKey:k];
-    }
-    if ([self _savePrefsDict:next]) {
-        [self reloadSpecifiers];
+    if ([self _agCommitEdits:AGCompatibilityResetEdits() refresh:YES]) {
         [self _presentNoticeWithTitle:AGText(@"Compatibility Settings Reset")
                               message:AGText(@"Compatibility and performance preferences were restored to defaults.")];
     }
@@ -280,13 +263,13 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
                                          handler:^(__unused UIAlertAction *action) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        NSDictionary *previous = [s->_prefs copy] ?: [s _loadPrefsDict];
+        NSDictionary *previous = [s _loadPrefsDict];
         if (!IOS18ResetValidatedPrefs(YES)) {
             [s _presentNoticeWithTitle:AGText(@"Couldn’t Save Settings")
                                message:AGText(@"Check the permissions on the preferences file.")];
             return;
         }
-        s->_prefs = [NSMutableDictionary dictionary];
+        s->_prefs = @{};
         IOS18PostPrefsChange(previous, s->_prefs);
         [s reloadSpecifiers];
         UIAlertController *done = [UIAlertController alertControllerWithTitle:AGText(@"Defaults Restored")

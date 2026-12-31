@@ -61,3 +61,20 @@ Record via Xcode Instruments (`Time Profiler`, `Allocations`, `Core Animation`, 
 - Frame time & dropped frames (Home Screen scroll, folder open/close, App Library, Control Center, Spotlight)
 - Wakeups, disk I/O, thermal state, and launch latency (SpringBoard & apps)
 - Target energy delta in standard mixed usage: `<= 3%` (unverified until physical-device testing).
+
+## 复用图标堆栈的绘制信息
+
+每份 CSI 索引在首次绘制时创建独立的 NSCache。只查询堆栈或外观时无需分配这个缓存。用索引内序号和生效的外观 ID 区分图层列表、渐变。按需复用完整的图层解析结果、跳过高光层的决定，以及已构建的渐变。背景和遮罩分别从原始端点计算自己的绘制坐标。当前尺寸、位图、绘图上下文、透明度与混合顺序仍在每次绘制时处理。
+
+缓存的建议上限为 64 项和 1024 个成本单位。每个子图层计 1 单位，每个渐变计 16 单位，单位不代表字节。单节点超过 128 个引用时走直接解析。索引管理缓存，子节点之间不互相持有，异常循环仍受原递归深度限制。缓存可被系统驱逐。外观或资源变化沿用原有刷新机制，在下次查询时换代，正在绘制的请求可完成本次读取。
+
+在 macOS 仓库根目录可以用以下命令复现。夹具不需要 UIKit、已安装的主题或用户图标。
+
+~~~sh
+tmp=$(mktemp -d)
+clang -Werror -O2 -fobjc-arc -fblocks -framework Foundation -framework CoreGraphics \
+  -Itweak tools/test_stack_plans.m -o "$tmp/stack"
+"$tmp/stack" "$tmp/current.bgra"
+~~~
+
+针对 PR #6 的持续集成任务还用基线头文件独立编译同一夹具，对照三个外观和八种尺寸的所有有效 BGRA 字节。测试覆盖嵌套组、背景与遮罩共用渐变、自动渐变、高光跳过、缺失引用、循环、缓存驱逐、并发绘制和换代。120 次绘制统计实际键比较和渐变构建调用，另有五轮各 600 次完整绘制的主机 CPU 计时。共享主机的计时只用于观察，不作为通过阈值。合成样本不代表系统目录分布、真机命中率、功耗、帧率或 SnowBoard 运行结果。

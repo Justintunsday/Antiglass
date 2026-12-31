@@ -1,6 +1,7 @@
 // macOS: clang -fobjc-arc -fblocks -framework Foundation tools/test_icon_prefs.m -o local_work/test-icon-prefs
 // Capture Darwin notifications locally. Never touch system icon caches or settings.
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <notify.h>
 
 #import "../tweak/Performance/AGLayoutSelection.h"
@@ -18,11 +19,24 @@ static void runImmediately(dispatch_time_t when, dispatch_queue_t queue, dispatc
     block();
 }
 
+static unsigned cfWrites;
+static NSArray *removedKeys;
+static void captureSetMultiple(CFDictionaryRef values, CFArrayRef removed, CFStringRef app,
+                               CFStringRef user, CFStringRef host) {
+    (void)values; (void)app; (void)user; (void)host;
+    ++cfWrites;
+    removedKeys = [(__bridge NSArray *)removed copy];
+}
+
+#define CFPreferencesSetMultiple captureSetMultiple
+#define CFPreferencesAppSynchronize(domain) ((void)(domain))
 #define notify_post capturePost
 #define dispatch_after runImmediately
 #import "../tweak/Prefs.h"
 #undef dispatch_after
 #undef notify_post
+#undef CFPreferencesSetMultiple
+#undef CFPreferencesAppSynchronize
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Failed on line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -170,7 +184,7 @@ static void checkValidatedPersistenceAndUpgrade(void) {
     NSDictionary *legacy = @{@"enabled": @YES, @"homeDock": @NO, @"legacyBlur": @YES};
     CHECK(IOS18SaveValidatedPrefsAtPaths(legacy, canonical, mirror, NO));
     BOOL corrupt = NO;
-    NSMutableDictionary *loaded = IOS18LoadValidatedPrefsAtPaths(canonical, mirror, &corrupt);
+    NSDictionary *loaded = IOS18LoadValidatedPrefsAtPaths(canonical, mirror, &corrupt);
     CHECK(!corrupt && [loaded isEqual:legacy]);
     uint32_t mask = IOS18MaskFromPrefsDictionary(loaded, NO);
     CHECK((mask & IOS18FeatHomeDock) == 0);
@@ -218,6 +232,80 @@ static void checkValidatedPersistenceAndUpgrade(void) {
     CHECK(access(canonical.fileSystemRepresentation, F_OK) != 0);
     CHECK(access(mirror.fileSystemRepresentation, F_OK) != 0);
 
+    CHECK([fm removeItemAtPath:dir error:NULL]);
+}
+
+static void checkPanelEdits(void) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([fm createDirectoryAtPath:dir withIntermediateDirectories:NO attributes:nil error:NULL]);
+    NSString *primary = [dir stringByAppendingPathComponent:@"canonical"];
+    NSString *mirror = [dir stringByAppendingPathComponent:@"mirror"];
+    NSString *missing = [dir stringByAppendingPathComponent:@"absent/path"];
+    NSDictionary *initial = @{@"preferSnowBoardIcons": @NO, @"appSafari": @YES,
+                              @"performanceProfile": @2, @"futureKey": @[@"keep"]};
+    CHECK(IOS18SaveValidatedPrefsAtPaths(initial, primary, mirror, NO));
+    NSDictionary *left = IOS18LoadValidatedPrefsAtPaths(primary, mirror, NULL);
+    NSDictionary *right = IOS18LoadValidatedPrefsAtPaths(primary, mirror, NULL);
+    CHECK([left isEqual:right] && [left isEqual:initial]);
+    BOOL stale = YES;
+    [events removeAllObjects];
+    left = AGCommitEditsAtPaths(@{@"preferSnowBoardIcons": @YES}, left, primary, mirror, YES, &stale);
+    CHECK(!stale && left && cfWrites == 1);
+    CHECK(([events isEqual:@[@kIOS18PrefsChangedNotify, @kIOS18IconPrefsChangedNotify, @kAGYieldIconsNotify]]));
+    [events removeAllObjects];
+    right = AGCommitEditsAtPaths(@{@"appSafari": @NO}, right, primary, mirror, YES, &stale);
+    CHECK(stale && IOS18ExternalIcons(right) && cfWrites == 2);
+    CHECK([events isEqual:@[@kAGSafariPrefsNotify]]);
+    CHECK([right[@"futureKey"] isEqual:initial[@"futureKey"]]);
+    CHECK([[NSDictionary dictionaryWithContentsOfFile:mirror] isEqual:right]);
+
+    // Repeated values from a stale panel do not write or broadcast.
+    struct stat primary0, mirror0, last;
+    CHECK(stat(primary.fileSystemRepresentation, &primary0) == 0);
+    CHECK(stat(mirror.fileSystemRepresentation, &mirror0) == 0);
+    [events removeAllObjects];
+    for (unsigned i = 0; i < 100; ++i) {
+        @autoreleasepool {
+            NSDictionary *same = AGCommitEditsAtPaths(@{@"appSafari": @NO}, left, primary, mirror, YES, &stale);
+            CHECK(stale && [same isEqual:right]);
+            CHECK(stat(primary.fileSystemRepresentation, &last) == 0 && last.st_ino == primary0.st_ino);
+            CHECK(stat(mirror.fileSystemRepresentation, &last) == 0 && last.st_ino == mirror0.st_ino);
+        }
+    }
+    CHECK(cfWrites == 2 && !events.count);
+    puts("100 stale same-value edits: 0 plist replacements, 0 CFPreferences writes, 0 posts");
+
+    // The requested value matches the old UI snapshot but differs on disk.
+    left = AGCommitEditsAtPaths(@{@"appSafari": @YES}, left, primary, mirror, YES, &stale);
+    CHECK(stale && [left[@"appSafari"] boolValue] && [events isEqual:@[@kAGSafariPrefsNotify]]);
+    left = AGCommitEditsAtPaths(@{@"enabled": @NO}, left, primary, mirror, YES, &stale);
+    CHECK(!stale && ![left[@"enabled"] boolValue]);
+    [events removeAllObjects];
+    right = AGCommitEditsAtPaths(AGCompatibilityResetEdits(), right, primary, mirror, YES, &stale);
+    CHECK(stale && [right[@"enabled"] isEqual:@NO] && IOS18ExternalIcons(right));
+    CHECK(!right[@"performanceProfile"] && [removedKeys isEqual:@[@"performanceProfile"]]);
+    CHECK([right[@"appSafari"] boolValue] && [right[@"futureKey"] isEqual:initial[@"futureKey"]]);
+    CHECK([events isEqual:@[@kIOS18PrefsChangedNotify]]);
+
+    // Mirror recovery retains the latest theme. A failed mirror write sends
+    // exactly one global repair event even for an otherwise local edit.
+    CHECK([@"broken" writeToFile:primary atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [events removeAllObjects];
+    left = AGCommitEditsAtPaths(@{@"homeDock": @NO}, left, primary, mirror, YES, &stale);
+    CHECK(left && IOS18ExternalIcons(left) && [events isEqual:@[@kAGShellPrefsNotify]]);
+    CHECK([[NSDictionary dictionaryWithContentsOfFile:primary] isEqual:left]);
+    [events removeAllObjects];
+    left = AGCommitEditsAtPaths(@{@"homeDock": @YES}, left, primary, missing, YES, &stale);
+    CHECK(left && [events isEqual:@[@kIOS18PrefsChangedNotify]]);
+    [events removeAllObjects];
+    CHECK(!AGCommitEditsAtPaths(@{@"enabled": @NO}, left, missing, missing, YES, &stale));
+    CHECK(!events.count);
+
+    CHECK(IOS18ResetValidatedPrefsAtPaths(primary, mirror, NO));
+    right = AGCommitEditsAtPaths(@{@"appMusic": @NO}, right, primary, mirror, YES, &stale);
+    CHECK(stale && [right isEqual:@{@"appMusic": @NO}]);
+    CHECK([events isEqual:@[@kAGMusicPrefsNotify]]);
     CHECK([fm removeItemAtPath:dir error:NULL]);
 }
 
@@ -271,6 +359,7 @@ int main(void) {
     @autoreleasepool {
         checkNotifications();
         checkRoutedEvents();
+        checkPanelEdits();
         checkLayoutSelection();
         checkTheme();
         checkMirror();
