@@ -806,45 +806,53 @@ static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
             uint32_t nextMask = IOS18ComputeEffectiveMaskForProcess();
             atomic_store_explicit(&kIOS18FeatureMask, nextMask, memory_order_relaxed);
             BOOL safeActive = atomic_load_explicit(&kAGSafeModeActive, memory_order_relaxed);
+            if (kIsSystemShellProcess) IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
             IOS18UpdateRegistryForMask(nextMask, safeActive);
             if (!safeActive && nextMask) {
                 IOS18EnsureHooksInstalledForMask(nextMask);
             }
         });
 
-        static int sReleaseCacheToken = 0;
-        notify_register_dispatch(kIOS18ReleaseCachesNotify,
-                                 &sReleaseCacheToken,
-                                 dispatch_get_main_queue(),
-                                 ^(int token) {
-            (void)token;
-            if (kIsSystemShellProcess) IOS18ReleaseSpringBoardHomeCaches();
-            AGLogInfo("Performance", @"Released rebuildable UI caches on user request.");
-        });
-
-        static int sClearLogsToken = 0;
-        notify_register_dispatch(kIOS18ClearLogsNotify,
-                                 &sClearLogsToken,
-                                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
-                                 ^(int token) {
-            (void)token;
-            if (kIsSystemShellProcess) AGClearAllDiagnosticLogs();
-        });
-
         // Event-driven memory pressure & power/thermal monitoring (zero polling timers).
         AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
+            if (kIsSystemShellProcess) IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
             if (lowPower) {
                 AGLogInfo("Performance", @"Low Power Mode enabled (thermal=%u).", (unsigned)thermal);
             } else if (thermal >= AGThermalSerious) {
                 AGLogWarn("Performance", @"Elevated thermal state detected (thermal=%u).", (unsigned)thermal);
             }
         });
-        AGInstallMemoryPressureMonitor(^(AGMemoryPressureLevel level) {
-            if (level >= AGMemPressureWarning && kIsSystemShellProcess) {
+
+        // Only SpringBoard owns the UI cache and clears shared logs. The
+        // separate IconServices library keeps its own per-process listeners.
+        if (kIsSystemShellProcess) {
+            IOS18UpdateClockBudget(AGIsEfficiencyThrottled());
+            static int sReleaseCacheToken = 0;
+            notify_register_dispatch(kIOS18ReleaseCachesNotify,
+                                     &sReleaseCacheToken,
+                                     dispatch_get_main_queue(),
+                                     ^(int token) {
+                (void)token;
                 IOS18ReleaseSpringBoardHomeCaches();
-                AGLogInfo("Performance", @"Trimmed UI caches under memory pressure (level=%u).", (unsigned)level);
-            }
-        });
+                AGLogInfo("Performance", @"Released rebuildable UI caches on user request.");
+            });
+
+            static int sClearLogsToken = 0;
+            notify_register_dispatch(kIOS18ClearLogsNotify,
+                                     &sClearLogsToken,
+                                     dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                                     ^(int token) {
+                (void)token;
+                AGClearAllDiagnosticLogs();
+            });
+
+            AGInstallMemoryPressureMonitor(^(AGMemoryPressureLevel level) {
+                if (level >= AGMemPressureWarning) {
+                    IOS18ReleaseSpringBoardHomeCaches();
+                    AGLogInfo("Performance", @"Trimmed UI caches under memory pressure (level=%u).", (unsigned)level);
+                }
+            });
+        }
 
         IOS18UpdateRegistryForMask(initialMask, NO);
         if (!initialMask) {
