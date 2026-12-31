@@ -3,9 +3,12 @@
 #import <Foundation/Foundation.h>
 #import <notify.h>
 
+#import "../tweak/Performance/AGLayoutSelection.h"
 static NSMutableArray<NSString *> *events;
+static BOOL failNextPost;
 static uint32_t capturePost(const char *name) {
     [events addObject:[NSString stringWithUTF8String:name]];
+    if (failNextPost) { failNextPost = NO; return 1; }
     return NOTIFY_STATUS_OK;
 }
 
@@ -36,7 +39,16 @@ static void checkChange(NSDictionary *before, NSDictionary *after, BOOL icons) {
 static void checkNotifications(void) {
     events = [NSMutableArray array];
     NSDictionary *off = @{@"enabled": @NO};
-    checkChange(@{}, @{@"homeDock": @NO}, NO);
+    checkChange(@{}, @{@"homeSearchAndLibrary": @NO}, NO);
+    checkChange(@{}, @{@"unknown": @YES}, NO);
+    checkChange(@{@"homeDock": @YES}, @{}, NO);
+    checkChange(@{@"homeDock": @YES}, @{@"appSafari": @YES}, NO);
+    checkChange(@{}, @{@"homeDock": @NO, @"controlCenter": @NO}, NO);
+    checkChange(@{}, @{@"homeDock": @NO, @"classicIconGeometry": @NO}, YES);
+    failNextPost = YES;
+    [events removeAllObjects];
+    IOS18PostPrefsChange(@{}, @{@"homeDock": @NO});
+    CHECK(([events isEqual:@[@kAGShellPrefsNotify, @kIOS18PrefsChangedNotify]]));
     checkChange(@{}, @{@"debugLog": @YES}, YES);
     checkChange(@{}, off, YES);
     checkChange(off, @{}, YES);
@@ -89,7 +101,10 @@ static void checkTheme(void) {
     CHECK(IOS18MaskFromPrefsDictionary(@{@"enabled": @NO, @"preferSnowBoardIcons": @YES}, NO) == 0);
     [events removeAllObjects];
     IOS18PostPrefsChange(off, on);
-    CHECK(([events isEqual:@[@kIOS18PrefsChangedNotify, @kIOS18IconPrefsChangedNotify, @kIOS18ApplyIconsNotify]]));
+    CHECK(([events isEqual:@[@kIOS18PrefsChangedNotify, @kIOS18IconPrefsChangedNotify, @kAGYieldIconsNotify]]));
+    CHECK(AGAcceptIconUpdate(YES, on));
+    CHECK(!AGAcceptIconUpdate(YES, off)); // delayed yield after toggle back
+    CHECK(AGAcceptIconUpdate(NO, off));   // explicit Apply
     checkChange(on, off, YES);
     checkChange(on, @{@"preferSnowBoardIcons": @YES, @"thirdPartyDeGlass": @NO}, NO);
     checkChange(@{}, @{@"followLowPowerMode": @NO}, YES);
@@ -206,9 +221,57 @@ static void checkValidatedPersistenceAndUpgrade(void) {
     CHECK([fm removeItemAtPath:dir error:NULL]);
 }
 
+static void checkRoutedEvents(void) {
+    NSDictionary *channels = @{
+        @"homeDock": @kAGShellPrefsNotify, @"homeFolders": @kAGShellPrefsNotify,
+        @"homeWidgetsAndClock": @kAGShellPrefsNotify, @"classicAppZoom": @kAGShellPrefsNotify,
+        @"controlCenter": @kAGShellPrefsNotify, @"appCalculator": @kAGCalculatorPrefsNotify,
+        @"appSafari": @kAGSafariPrefsNotify, @"appMusic": @kAGMusicPrefsNotify,
+        @"appPhone": @kAGPhonePrefsNotify
+    };
+    unsigned edits = 0;
+    for (NSString *key in channels) {
+        NSDictionary *before = @{@"preferSnowBoardIcons": @YES};
+        for (unsigned i = 0; i < 100; ++i) {
+            NSDictionary *after = @{@"preferSnowBoardIcons": @YES, key: @(i % 2)};
+            [events removeAllObjects];
+            IOS18PostPrefsChange(before, after);
+            CHECK(events.count == 1 && [events.firstObject isEqual:channels[key]]);
+            before = after;
+            ++edits;
+        }
+    }
+    printf("%u scoped edits: 0 global posts, %u targeted posts\n", edits, edits);
+}
+
+static void checkLayoutSelection(void) {
+    for (NSUInteger count = 0; count <= 128; count++) {
+        NSMutableArray *snapshot = [NSMutableArray array];
+        for (NSUInteger i = 0; i < count; i++) [snapshot addObject:[NSObject new]];
+        for (unsigned skip = 1; skip <= 7; ++skip) {
+            NSMutableArray *expected = [NSMutableArray array];
+            NSMutableArray *overflow = AGLayoutOverflow(count);
+            CHECK((overflow != nil) == (count > 64));
+            uint64_t bits = 0;
+            for (NSUInteger i = 0; i < count; i++) {
+                if (i % skip != 0) continue;
+                [expected addObject:snapshot[i]];
+                AGSelectLayoutChild(&bits, overflow, i, snapshot[i]);
+            }
+            CHECK([AGLayoutChildren(snapshot, bits, overflow) isEqual:expected]);
+        }
+    }
+    unsigned eager = 0;
+    for (unsigned i = 0; i < 10000; i++) eager += AGLayoutOverflow(i % 2 ? 20 : 52) != nil;
+    CHECK(!eager);
+    printf("10000 stable layout fixtures: %u eager wrapper collections\n", eager);
+}
+
 int main(void) {
     @autoreleasepool {
         checkNotifications();
+        checkRoutedEvents();
+        checkLayoutSelection();
         checkTheme();
         checkMirror();
         checkValidatedPersistenceAndUpgrade();

@@ -20,7 +20,7 @@ on:
       - 'tools/test_settings_schema.py'
       - '.github/workflows/build-tweak.yml'
   pull_request:
-    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events', 'perf/theme-coexistence' ]
+    branches: [ main, 'development/**', 'perf/offline-icon-cache-mask', 'perf/clock-cache-ui-events', 'perf/theme-coexistence', 'perf/catalog-and-mirror' ]
   workflow_dispatch:
     inputs:
       runner:

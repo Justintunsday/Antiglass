@@ -1680,10 +1680,9 @@ static void IOS18EnsureIconHooksAndDyldRegistered(void) {
     }
 }
 
-static BOOL IOS18ISReloadPrefs(BOOL *external) {
+static BOOL IOS18ISReloadPrefs(NSDictionary *dict, BOOL *external) {
     BOOL safeActive = AGIsSafeModeFlagPresent() ? YES : NO;
     atomic_store_explicit(&sISSafeModeActive, safeActive ? true : false, memory_order_relaxed);
-    NSDictionary *dict = IOS18LoadValidatedPrefs(NULL);
     atomic_store_explicit(&sISPerfProfile, (uint8_t)IOS18PrefsPerformanceProfile(dict), memory_order_relaxed);
     uint32_t mask = (IOS18PrefsFlagFileExists("disable") || safeActive)
         ? IOS18FeatNone
@@ -1695,16 +1694,20 @@ static BOOL IOS18ISReloadPrefs(BOOL *external) {
            ((previous ^ mask) & IOS18FeatExternalIcons) != 0;
 }
 
-static void IOS18UpdateIconCaches(BOOL force) {
-    // Serialize the two Darwin callbacks, not render requests. Do not flush
+static void IOS18UpdateIconCaches(BOOL force, BOOL yieldOnly) {
+    // Serialize Darwin callbacks, not render requests. Do not flush
     // for debug changes or an Apply that leaves effective icon bits unchanged.
     @synchronized([IOS18CGImageBox class]) {
         BOOL external;
-        BOOL changed = IOS18ISReloadPrefs(&external);
+        // A rapid ON -> OFF can leave a delayed yield in the main queue.
+        // Never treat it as explicit Apply or reload from a second snapshot.
+        NSDictionary *saved = IOS18LoadValidatedPrefs(NULL);
+        if (!AGAcceptIconUpdate(yieldOnly, saved)) return;
+        BOOL changed = IOS18ISReloadPrefs(saved, &external);
         if (IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             IOS18EnsureIconHooksAndDyldRegistered();
         }
-        AGIconCacheAction action = AGIconAction(kIsIconServicesAgent, external, force, changed);
+        AGIconCacheAction action = AGIconAction(kIsIconServicesAgent, external || yieldOnly, force, changed);
         // Shared reconciliation already publishes immediately before exit.
         if (kIsIconServicesAgent && action != AGIconsReconcileShared) {
             IOS18PublishAgentActiveState(IOS18ISFeatOn(IOS18FeatIconPipelineMask));
@@ -1746,7 +1749,7 @@ static void IOS18ClassicIconsInit(void) {
         }
 
         BOOL external;
-        IOS18ISReloadPrefs(&external);
+        IOS18ISReloadPrefs(IOS18LoadValidatedPrefs(NULL), &external);
 
         if (kIsIconServicesAgent) {
             if (!external) IOS18ValidateOrPurgeIconsCache();
@@ -1765,13 +1768,20 @@ static void IOS18ClassicIconsInit(void) {
         static int sPurgeToken, sUpdateToken, sReleaseToken;
         notify_register_dispatch(kIOS18PurgeNotify, &sPurgeToken, updates, ^(int token) {
             (void)token;
-            IOS18UpdateIconCaches(YES);
+            IOS18UpdateIconCaches(YES, NO);
         });
         notify_register_dispatch(kIsIconServicesAgent ? kIOS18ApplyIconsNotify : kIOS18IconPrefsChangedNotify,
                                  &sUpdateToken, updates, ^(int token) {
             (void)token;
-            IOS18UpdateIconCaches(NO);
+            IOS18UpdateIconCaches(NO, NO);
         });
+        if (kIsIconServicesAgent) {
+            static int sYieldToken;
+            notify_register_dispatch(kAGYieldIconsNotify, &sYieldToken, updates, ^(int token) {
+                (void)token;
+                IOS18UpdateIconCaches(NO, YES);
+            });
+        }
         notify_register_dispatch(kIOS18ReleaseCachesNotify, &sReleaseToken, updates, ^(int token) {
             (void)token;
             IOS18ResetImageCaches(YES);

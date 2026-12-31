@@ -819,11 +819,8 @@ static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
 
         // Register runtime preference, cache-release, and log-clear listeners so toggling
         // features OFF and back ON recovers cleanly without requiring a reboot.
-        static int sPrefsToken = 0;
-        notify_register_dispatch(kIOS18PrefsChangedNotify,
-                                 &sPrefsToken,
-                                 dispatch_get_main_queue(),
-                                 ^(int token) {
+        static int sPrefsToken, sLocalPrefsToken;
+        void (^reloadPrefs)(int) = ^(int token) {
             (void)token;
             if (kIsSystemShellProcess) IOS18SyncPrefsMirror();
             uint32_t nextMask = IOS18ComputeEffectiveMaskForProcess();
@@ -837,7 +834,20 @@ static uint32_t IOS18ComputeEffectiveMaskForProcess(void) {
             if (!safeActive && nextMask) {
                 IOS18EnsureHooksInstalledForMask(nextMask, previous);
             }
-        });
+        };
+        notify_register_dispatch(kIOS18PrefsChangedNotify, &sPrefsToken, dispatch_get_main_queue(), reloadPrefs);
+        const char *localChannel = NULL;
+        switch (kIOS18ProcKind) {
+            case IOS18ProcSpringBoard: localChannel = kAGShellPrefsNotify; break;
+            case IOS18ProcPhone: localChannel = kAGPhonePrefsNotify; break;
+            case IOS18ProcCalculator: localChannel = kAGCalculatorPrefsNotify; break;
+            case IOS18ProcSafari: localChannel = kAGSafariPrefsNotify; break;
+            case IOS18ProcMusic: localChannel = kAGMusicPrefsNotify; break;
+            default: break;
+        }
+        if (localChannel) {
+            notify_register_dispatch(localChannel, &sLocalPrefsToken, dispatch_get_main_queue(), reloadPrefs);
+        }
 
         IOS18EnsureUIPowerMonitor(initialMask);
 
