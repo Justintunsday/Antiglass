@@ -48,6 +48,7 @@
 
 #define AG_HEADLESS 1
 #import "FlatStack.h"
+#import "ClassicTile.h"
 #import "IconBevel.h"
 #import "IconIndex.h"
 #import "IconRenderKey.h"
@@ -264,24 +265,6 @@ static void IOS18ValidateOrPurgeIconsCache(void) {
 // ----------------------------------------------------------------------------
 // Pure CoreGraphics + ImageIO loader (with decoded CGImage NSCache) & Resource
 // ----------------------------------------------------------------------------
-@interface IOS18CGImageBox : NSObject
-@property (nonatomic, assign, readonly) CGImageRef image;
-- (instancetype)initWithCGImage:(CGImageRef)img;
-@end
-
-@implementation IOS18CGImageBox
-- (instancetype)initWithCGImage:(CGImageRef)img {
-    self = [super init];
-    if (self) {
-        _image = img ? CGImageRetain(img) : NULL;
-    }
-    return self;
-}
-- (void)dealloc {
-    if (_image) CGImageRelease(_image);
-}
-@end
-
 // Account for decoded bytes, including row padding. Adapt per-process cache limits
 // to physical RAM, process role, performance mode, Low Power Mode, thermal state, and memory pressure.
 static const NSUInteger kIOS18MaxImageCacheBudget = 16u * 1024u * 1024u;
@@ -300,13 +283,6 @@ static AGCacheBudget IOS18CurrentCacheBudget(void) {
                                         (mask & IOS18FeatFollowLowPower) != 0,
                                         AGCurrentThermalLevel(),
                                         AGCurrentMemoryPressureLevel());
-}
-
-static NSUInteger IOS18ImageCost(CGImageRef image, NSUInteger maxBudget) {
-    if (!image || !maxBudget) return 0;
-    size_t row = CGImageGetBytesPerRow(image), height = CGImageGetHeight(image);
-    if (!row || height > maxBudget / row) return 0;
-    return row * height;
 }
 
 // Capture the same cache for the entire request. Swapping it on purge
@@ -611,6 +587,7 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 }
 
 - (id)imageForSize:(CGSize)size scale:(double)scale {
+    if (!IOS18ISFeatOn(IOS18FeatClassicSystemIcons)) return nil;
     if (!isfinite(size.width) || !isfinite(size.height) || size.width <= 0.0 || size.height <= 0.0) {
         return nil;
     }
@@ -618,50 +595,19 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 
     BOOL wantDark = (self.appearance == 1) && (self.darkPath.length > 0);
     NSString *path = wantDark ? self.darkPath : self.lightPath;
-    CGImageRef src = IOS18LoadPNGAtPath(path);
-    if (!src && wantDark && self.lightPath.length > 0) {
-        wantDark = NO;
-        src = IOS18LoadPNGAtPath(self.lightPath);
-    }
-    if (!src) return nil;
-
     size_t pxW = (size_t)fmin(1024.0, fmax(16.0, ceil(size.width * scale)));
     size_t pxH = (size_t)fmin(1024.0, fmax(16.0, ceil(size.height * scale)));
 
-    CGContextRef ctx = CGBitmapContextCreate(
-        NULL, pxW, pxH, 8, 0, IOS18DisplayP3Space(),
-        (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little));
-    if (!ctx) {
-        CGImageRelease(src);
-        return nil;
+    // Only the agent can reuse this intermediate. Clients already cache the
+    // completed local image. Keep wrapper scale specific to each request.
+    NSUInteger limit = 0;
+    NSCache *tiles = kIsIconServicesAgent ? IOS18ImageCache(&sLocalImages, NO, &limit) : nil;
+    CGImageRef outCG = AGCopyClassicTile(tiles, limit, self.indexToken, path,
+                                         pxW, pxH, wantDark, IOS18LoadPNGAtPath);
+    if (!outCG && wantDark && self.lightPath.length) {
+        outCG = AGCopyClassicTile(tiles, limit, self.indexToken, self.lightPath,
+                                  pxW, pxH, NO, IOS18LoadPNGAtPath);
     }
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-    CGRect rect = CGRectMake(0.0, 0.0, (CGFloat)pxW, (CGFloat)pxH);
-
-    if (wantDark) {
-        // Cached iOS 18.5 charcoal tile ramp (49/255 top -> 20/255 bottom; CG origin bottom-left)
-        static CGGradientRef sDarkTileGrad = NULL;
-        static dispatch_once_t onceGrad;
-        dispatch_once(&onceGrad, ^{
-            CGColorSpaceRef gray = IOS18DeviceGraySpace();
-            if (gray) {
-                const CGFloat comps[4] = { 49.0 / 255.0, 1.0, 20.0 / 255.0, 1.0 };
-                sDarkTileGrad = CGGradientCreateWithColorComponents(gray, comps, NULL, 2);
-            }
-        });
-        if (sDarkTileGrad) {
-            CGContextDrawLinearGradient(ctx, sDarkTileGrad,
-                                        CGPointMake(0.0, (CGFloat)pxH),
-                                        CGPointMake(0.0, 0.0),
-                                        kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
-        }
-    }
-
-    CGContextDrawImage(ctx, rect, src);
-    CGImageRelease(src);
-
-    CGImageRef outCG = CGBitmapContextCreateImage(ctx);
-    CGContextRelease(ctx);
     if (!outCG) return nil;
 
     double effScale = (double)pxW / size.width;
@@ -1385,7 +1331,7 @@ static IOS18IdIdFn orig_ISConcrete_imageFromStore = NULL;
 static id hook_ISConcrete_imageFromStore(id self, SEL _cmd, id descriptor) {
     if (IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id localImg = IOS18GenerateLocalImageForIcon(self, descriptor);
-        if (localImg) return localImg;
+        if (localImg && IOS18ISFeatOn(IOS18FeatIconPipelineMask)) return localImg;
     }
     return orig_ISConcrete_imageFromStore(self, _cmd, descriptor);
 }
@@ -1394,7 +1340,7 @@ static IOS18IdIdFn orig_ISConcrete_generate = NULL;
 static id hook_ISConcrete_generate(id self, SEL _cmd, id descriptor) {
     if (IOS18ShouldLocallyGenerateIcon(self, descriptor)) {
         id localImg = IOS18GenerateLocalImageForIcon(self, descriptor);
-        if (localImg) return localImg;
+        if (localImg && IOS18ISFeatOn(IOS18FeatIconPipelineMask)) return localImg;
     }
     return orig_ISConcrete_generate(self, _cmd, descriptor);
 }
@@ -1407,7 +1353,7 @@ static void hook_ISConcrete_generateComp(id self, SEL _cmd, id descriptor, void 
             @autoreleasepool {
                 id localImg = IOS18ISFeatOn(IOS18FeatIconPipelineMask)
                     ? IOS18GenerateLocalImageForIcon(self, descCopy) : nil;
-                if (localImg) completion(localImg);
+                if (localImg && IOS18ISFeatOn(IOS18FeatIconPipelineMask)) completion(localImg);
                 else orig_ISConcrete_generateComp(self, _cmd, descCopy, completion);
             }
         });
@@ -1707,13 +1653,38 @@ static void IOS18DyldImageAdded(const struct mach_header *mh, intptr_t vmaddr_sl
     if (strstr(p, "IconServices") || strstr(p, "IconFoundation") ||
         strstr(p, "CoreUI") || strstr(p, "IconRendering")) {
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
-            IOS18InstallAllAvailableHooks();
+            if (IOS18ISFeatOn(IOS18FeatIconPipelineMask)) IOS18InstallAllAvailableHooks();
         });
     }
 }
 
+static void IOS18StartIconMonitors(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Event-driven memory pressure & power/thermal monitors (zero polling timers).
+        AGInstallMemoryPressureMonitor(^(AGMemoryPressureLevel level) {
+            IOS18RefreshAdaptiveCacheLimits();
+            if (level >= AGMemPressureWarning) {
+                IOS18ResetImageCaches(level == AGMemPressureCritical);
+                if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
+                    IOS18ISLog([NSString stringWithFormat:@"Trimmed icon caches under memory pressure (level=%u).", (unsigned)level]);
+                }
+            }
+        });
+        AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
+            (void)lowPower;
+            (void)thermal;
+            IOS18RefreshAdaptiveCacheLimits();
+        });
+        // The monitor seeds the current power/thermal state without calling
+        // its change callback. Honor that initial state before installing hooks.
+        IOS18RefreshAdaptiveCacheLimits();
+    });
+}
+
 static void IOS18EnsureIconHooksAndDyldRegistered(void) {
     if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) return;
+    IOS18StartIconMonitors();
     IOS18InstallAllAvailableHooks();
     if (!IOS18AllIconHooksInstalled() && !atomic_exchange(&sDyldRegistered, true)) {
         // Registration synchronously replays every loaded image. Ignore
@@ -1728,7 +1699,7 @@ static void IOS18EnsureIconHooksAndDyldRegistered(void) {
     }
 }
 
-static BOOL IOS18ISReloadPrefs(void) {
+static BOOL IOS18ISReloadPrefs(BOOL *external) {
     BOOL safeActive = AGIsSafeModeFlagPresent() ? YES : NO;
     atomic_store_explicit(&sISSafeModeActive, safeActive ? true : false, memory_order_relaxed);
     NSDictionary *dict = IOS18LoadValidatedPrefs(NULL);
@@ -1736,25 +1707,31 @@ static BOOL IOS18ISReloadPrefs(void) {
     uint32_t mask = (IOS18PrefsFlagFileExists("disable") || safeActive)
         ? IOS18FeatNone
         : IOS18MaskFromPrefsDictionary(dict, YES);
+    *external = (mask & IOS18FeatExternalIcons) || (!mask && IOS18ExternalIcons(dict));
     uint32_t previous = atomic_exchange_explicit(&sISFeatureMask, mask, memory_order_relaxed);
     IOS18RefreshAdaptiveCacheLimits();
-    return IOS18IconRenderingChanged(previous, mask);
+    return IOS18IconRenderingChanged(previous, mask) ||
+           ((previous ^ mask) & IOS18FeatExternalIcons) != 0;
 }
 
 static void IOS18UpdateIconCaches(BOOL force) {
     // Serialize the two Darwin callbacks, not render requests. Do not flush
     // for debug changes or an Apply that leaves effective icon bits unchanged.
     @synchronized([IOS18CGImageBox class]) {
-        BOOL changed = IOS18ISReloadPrefs();
+        BOOL external;
+        BOOL changed = IOS18ISReloadPrefs(&external);
         if (IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             IOS18EnsureIconHooksAndDyldRegistered();
         }
         if (kIsIconServicesAgent) {
             IOS18PublishAgentActiveState(IOS18ISFeatOn(IOS18FeatIconPipelineMask));
         }
-        if (!force && !changed) return;
-        if (force || kIsIconServicesAgent) IOS18InvalidateClassicIconsIndex();
-        if (kIsIconServicesAgent) {
+        AGIconCacheAction action = AGIconAction(kIsIconServicesAgent, external, force, changed);
+        if (action == AGIconsUnchanged) return;
+        AGInvalidateCatalogs();
+        if (force || external || kIsIconServicesAgent) IOS18InvalidateClassicIconsIndex();
+        // Under external ownership even explicit Refresh is private-only.
+        if (action == AGIconsReconcileShared) {
             IOS18PurgeIconsCacheDirectory(IOS18CacheStampForCurrentState(), YES);
         } else {
             IOS18ResetImageCaches(force || !IOS18ISFeatOn(IOS18FeatClassicSystemIcons));
@@ -1786,10 +1763,11 @@ static void IOS18ClassicIconsInit(void) {
             kISProcessRole = AGProcessRoleApp;
         }
 
-        IOS18ISReloadPrefs();
+        BOOL external;
+        IOS18ISReloadPrefs(&external);
 
         if (kIsIconServicesAgent) {
-            IOS18ValidateOrPurgeIconsCache();
+            if (!external) IOS18ValidateOrPurgeIconsCache();
             IOS18PublishAgentActiveState(IOS18ISFeatOn(IOS18FeatIconPipelineMask));
         }
 
@@ -1815,27 +1793,9 @@ static void IOS18ClassicIconsInit(void) {
         notify_register_dispatch(kIOS18ReleaseCachesNotify, &sReleaseToken, updates, ^(int token) {
             (void)token;
             IOS18ResetImageCaches(YES);
+            AGInvalidateCatalogs();
             IOS18ISLog(@"Released icon image caches on user request.");
         });
-
-        // Event-driven memory pressure & power/thermal monitors (zero polling timers).
-        AGInstallMemoryPressureMonitor(^(AGMemoryPressureLevel level) {
-            IOS18RefreshAdaptiveCacheLimits();
-            if (level >= AGMemPressureWarning) {
-                IOS18ResetImageCaches(level == AGMemPressureCritical);
-                if (IOS18ISFeatOn(IOS18FeatDebugLog)) {
-                    IOS18ISLog([NSString stringWithFormat:@"Trimmed icon caches under memory pressure (level=%u).", (unsigned)level]);
-                }
-            }
-        });
-        AGInstallPowerAndThermalMonitor(^(BOOL lowPower, AGThermalLevel thermal) {
-            (void)lowPower;
-            (void)thermal;
-            IOS18RefreshAdaptiveCacheLimits();
-        });
-        // The monitor seeds the current power/thermal state without calling
-        // its change callback. Honor that initial state before installing hooks.
-        IOS18RefreshAdaptiveCacheLimits();
 
         if (!IOS18ISFeatOn(IOS18FeatIconPipelineMask)) {
             if (kIsIconServicesAgent) {

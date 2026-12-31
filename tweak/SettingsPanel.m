@@ -126,7 +126,8 @@ static NSString *AGBuildSettingsEnglishReport(NSDictionary *values, UIView *view
         UISwitch *toggle = (UISwitch *)cell.accessoryView;
         toggle.accessibilityIdentifier = key;
         toggle.accessibilityLabel = label.text;
-        toggle.on = [self.values[key] ?: item[@"default"] boolValue];
+        toggle.on = [key isEqual:@"preferSnowBoardIcons"] ? IOS18ExternalIcons(self.values)
+            : [self.values[key] ?: item[@"default"] boolValue];
     } else {
         BOOL details = [action isEqual:@"details"];
         cell.accessoryType = details ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;

@@ -53,6 +53,7 @@ typedef NS_OPTIONS(uint32_t, IOS18FeatureMask) {
     IOS18FeatAutoAdaptation     = (1u << 21), // Adaptive device & layout metrics (default ON)
     IOS18FeatSafeModeGuard      = (1u << 22), // Crash-loop safe mode protection (default ON)
     IOS18FeatFollowLowPower     = (1u << 23), // Reduce non-critical work in Low Power Mode (default ON)
+    IOS18FeatExternalIcons      = (1u << 25),  // Yield icon styling to an external theme engine
     IOS18FeatAdaptiveCache      = (1u << 24), // Adaptive cross-process cache budgets (default ON)
 };
 
@@ -181,6 +182,10 @@ static inline NSMutableDictionary<NSString *, id> *IOS18LoadValidatedPrefsAtPath
     if (!disk) {
         BOOL mirrorCorrupt = NO;
         disk = IOS18ReadPlistDictionarySafe(mirror, &mirrorCorrupt);
+        // A damaged store is not proof that the user opted back into icon
+        // replacement. Preserve ordinary defaults on a clean first install.
+        if (!disk && (corrupt || mirrorCorrupt))
+            return [@{@"preferSnowBoardIcons": @YES} mutableCopy];
     }
     return disk ? [disk mutableCopy] : [NSMutableDictionary dictionary];
 }
@@ -295,13 +300,40 @@ static inline void IOS18SyncPrefsMirror(void) {
     IOS18SyncPrefsMirrorAtPaths(kIOS18PrefsCanonicalPath, kIOS18PrefsMirrorPath);
 }
 
+// Installation is only a hint, never evidence of an active theme. An
+// explicit choice wins, including when the engine is installed but disabled.
+static inline BOOL IOS18ResolveExternalIcons(NSDictionary *dict, BOOL installed) {
+    id choice = dict[@"preferSnowBoardIcons"];
+    if (!choice) return installed;
+    if (![choice isKindOfClass:NSNumber.class]) return YES;
+    return [choice boolValue];
+}
+
+static inline BOOL IOS18ExternalIcons(NSDictionary *dict) {
+    return IOS18ResolveExternalIcons(dict, !dict[@"preferSnowBoardIcons"] &&
+                                     IOS18PrefsFlagFileExists("snowboard"));
+}
+
+static inline BOOL IOS18ShouldSyncIconMirror(uint32_t before, uint32_t after) {
+    return !(before & IOS18FeatClassicSystemIcons) && (after & IOS18FeatClassicSystemIcons);
+}
+
+typedef enum {
+    AGIconsUnchanged, AGIconsDropPrivate, AGIconsReconcileShared
+} AGIconCacheAction;
+
+static inline AGIconCacheAction AGIconAction(BOOL agent, BOOL external, BOOL force, BOOL changed) {
+    if (!force && !changed) return AGIconsUnchanged;
+    return agent && !external ? AGIconsReconcileShared : AGIconsDropPrivate;
+}
+
 // This is the complete subset of settings consumed by the icon library.
 static inline uint32_t IOS18IconPreferences(NSDictionary *dict) {
-    uint32_t mask = 0;
+    uint32_t mask = IOS18PrefsBool(dict, @"debugLog", NO) ? IOS18FeatDebugLog : 0;
+    if (IOS18ExternalIcons(dict)) return mask | IOS18FeatExternalIcons;
     if (IOS18PrefsBool(dict, @"classicSystemIcons", YES))  mask |= IOS18FeatClassicSystemIcons;
     if (IOS18PrefsBool(dict, @"thirdPartyDeGlass", YES))   mask |= IOS18FeatThirdPartyDeGlass;
     if (IOS18PrefsBool(dict, @"classicIconGeometry", YES)) mask |= IOS18FeatClassicIconGeom;
-    if (IOS18PrefsBool(dict, @"debugLog", NO))             mask |= IOS18FeatDebugLog;
     return mask;
 }
 
@@ -311,11 +343,21 @@ static inline BOOL IOS18IconRenderingChanged(uint32_t before, uint32_t after) {
 
 static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *after) {
     notify_post(kIOS18PrefsChangedNotify);
-    uint32_t oldIcons = IOS18PrefsBool(before, @"enabled", YES) ? IOS18IconPreferences(before) : 0;
-    uint32_t newIcons = IOS18PrefsBool(after, @"enabled", YES) ? IOS18IconPreferences(after) : 0;
-    if (oldIcons != newIcons) {
+    uint32_t oldIcons = IOS18IconPreferences(before);
+    uint32_t newIcons = IOS18IconPreferences(after);
+    BOOL themeChanged = ((oldIcons ^ newIcons) & IOS18FeatExternalIcons) != 0;
+    BOOL yield = themeChanged && (newIcons & IOS18FeatExternalIcons);
+    if (!IOS18PrefsBool(before, @"enabled", YES)) oldIcons = 0;
+    if (!IOS18PrefsBool(after, @"enabled", YES)) newIcons = 0;
+    BOOL budgetChanged = (newIcons & IOS18FeatIconPipelineMask) &&
+        (IOS18PrefsPerformanceProfile(before) != IOS18PrefsPerformanceProfile(after) ||
+         IOS18PrefsBool(before, @"adaptiveCacheBudget", YES) != IOS18PrefsBool(after, @"adaptiveCacheBudget", YES) ||
+         IOS18PrefsBool(before, @"followLowPowerMode", YES) != IOS18PrefsBool(after, @"followLowPowerMode", YES));
+    if (oldIcons != newIcons || themeChanged || budgetChanged) {
         notify_post(kIOS18IconPrefsChangedNotify);
     }
+    // Yield immediately. Returning ownership still follows explicit Apply.
+    if (yield) notify_post(kIOS18ApplyIconsNotify);
 }
 
 // Only the agent listens for Apply. Compare against its running configuration

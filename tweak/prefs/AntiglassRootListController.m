@@ -130,6 +130,7 @@ static NSString *AGBuildPrefsEnglishReport(NSDictionary *values, UIView *view) {
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     if (!_prefs) _prefs = [self _loadPrefsDict];
     NSString *key = [specifier propertyForKey:@"key"];
+    if ([key isEqual:@"preferSnowBoardIcons"]) return @(IOS18ExternalIcons(_prefs));
     if (key.length && _prefs[key] != nil) {
         return _prefs[key];
     }

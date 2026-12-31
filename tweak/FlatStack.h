@@ -17,6 +17,8 @@
 #import <stdlib.h>
 #import <string.h>
 #import "IconMaskBounds.h"
+#import "LayerKey.h"
+#import <stdatomic.h>
 
 // ----------------------------------------------------------------------------
 // Dynamic loaders for CoreSVG & libcompression (zero private-SDK link deps)
@@ -161,27 +163,32 @@ static inline double IOS18ReadF64(const uint8_t *p) {
     double v = 0; memcpy(&v, p, 8); return v;
 }
 
-static uint16_t IOS18CSIKeyValue(IOS18CSIRendition *rend, uint16_t attr) {
-    NSData *kd = rend.key;
-    if (!kd || kd.length < 4) return 0;
-    const uint8_t *b = (const uint8_t *)kd.bytes;
-    size_t count = kd.length / 4;
-    for (size_t i = 0; i < count; i++) {
-        if (IOS18ReadU16(b + i * 4) == attr) {
-            return IOS18ReadU16(b + i * 4 + 2);
-        }
-    }
-    return 0;
-}
-
 // ----------------------------------------------------------------------------
 // Build & cache CSI rendition index directly from CUICatalog -> _themeStore -> themeStore
 // ----------------------------------------------------------------------------
-static char kIOS18CSIIndexAssocKey;
+static char kIOS18CSIIndexAssocKey, kIOS18HasStackCacheAssocKey, kAGCatalogGeneration;
+static _Atomic(uint64_t) sAGCatalogGeneration;
+
+static void AGInvalidateCatalogs(void) {
+    atomic_fetch_add_explicit(&sAGCatalogGeneration, 1, memory_order_relaxed);
+}
+
+// Called under the existing catalog monitor. Avoid a global list of live
+// catalogs. In-flight draws retain their snapshot until they finish.
+static void AGRefreshCatalogIfNeeded(id catalog) {
+    uint64_t generation = atomic_load_explicit(&sAGCatalogGeneration, memory_order_relaxed);
+    if (!generation) return;
+    NSNumber *previous = objc_getAssociatedObject(catalog, &kAGCatalogGeneration);
+    if (previous.unsignedLongLongValue == generation) return;
+    objc_setAssociatedObject(catalog, &kIOS18CSIIndexAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(catalog, &kAGCatalogGeneration, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 static IOS18CSIIndex *IOS18CSIIndexForCatalog(id catalog) {
     if (!catalog) return nil;
     @synchronized(catalog) {
+        AGRefreshCatalogIfNeeded(catalog);
         IOS18CSIIndex *cached = objc_getAssociatedObject(catalog, &kIOS18CSIIndexAssocKey);
         if (cached) return cached;
 
@@ -337,11 +344,12 @@ static IOS18CSIRendition *IOS18FindStackRendition(IOS18CSIIndex *idx,
     return allowDefaultFallback ? fallback : nil;
 }
 
-static char kIOS18HasStackCacheAssocKey;
+
 
 static BOOL IOS18CatalogHasIconStackFast(id catalog, NSString *imageName) {
     if (!catalog || !imageName.length) return NO;
     @synchronized(catalog) {
+        AGRefreshCatalogIfNeeded(catalog);
         NSMutableDictionary<NSString *, NSNumber *> *cache =
             objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey);
         if (!cache) {
@@ -350,6 +358,9 @@ static BOOL IOS18CatalogHasIconStackFast(id catalog, NSString *imageName) {
         }
         NSNumber *hit = cache[imageName];
         if (hit) return [hit boolValue];
+
+        // Bound negative probes on catalogs with many unrelated asset names.
+        if (cache.count >= 256) [cache removeAllObjects];
 
         // If CSI index is already built for this catalog, query it directly.
         IOS18CSIIndex *existing = objc_getAssociatedObject(catalog, &kIOS18CSIIndexAssocKey);
@@ -410,6 +421,7 @@ static __attribute__((unused)) BOOL IOS18CatalogHasAppearanceStack(id catalog, N
 
     NSString *cacheKey = [NSString stringWithFormat:@"%@#app%ld", imageName, (long)appearanceMode];
     @synchronized(catalog) {
+        AGRefreshCatalogIfNeeded(catalog);
         NSMutableDictionary<NSString *, NSNumber *> *cache =
             objc_getAssociatedObject(catalog, &kIOS18HasStackCacheAssocKey);
         NSNumber *hit = cache[cacheKey];
@@ -522,17 +534,8 @@ static IOS18CSIRendition *IOS18ResolveLayerRef(IOS18CSIIndex *idx, NSData *keyLi
     IOS18CSIRendition *fallbackZero = nil;
     IOS18CSIRendition *fallbackAny = nil;
     for (IOS18CSIRendition *r in candidates) {
-        BOOL match = YES;
-        for (size_t i = 0; i < nPairs; i++) {
-            uint16_t attr = IOS18ReadU16(kb + i * 4);
-            if (attr == 0) break;
-            uint16_t val = IOS18ReadU16(kb + i * 4 + 2);
-            if (IOS18CSIKeyValue(r, attr) != val) {
-                match = NO;
-                break;
-            }
-        }
-        if (!match) continue;
+        NSData *key = r.key;
+        if (!AGMatchesLayer(key.bytes, key.length, kb, nPairs)) continue;
         if (r.appearanceID == appID) return r;
         if (r.appearanceID == 0 && !fallbackZero) fallbackZero = r;
         if (!fallbackAny) fallbackAny = r;
@@ -828,15 +831,21 @@ static BOOL IOS18DrawCSIContents(CGContextRef ctx,
     // Bitmap rendition via [[catalog _themeStore] renditionWithKey:] -> unslicedImage
     CGImageRef cgImg = NULL;
     @try {
-        NSMutableData *paddedKey = [rend.key mutableCopy];
-        [paddedKey increaseLengthBy:8]; // zero-terminate rendition key list
+        // keyFormat admits at most 64 tokens plus four extra pairs.
+        uint32_t words[64 + 4 + 2];
+        NSData *key = rend.key;
+        NSMutableData *overflow = nil;
+        if (!AGPadKey((uint8_t *)words, sizeof words, key.bytes, key.length)) {
+            overflow = [key mutableCopy];
+            [overflow increaseLengthBy:8];
+        }
         SEL selThemeStore = NSSelectorFromString(@"_themeStore");
         SEL selRendWithKey = NSSelectorFromString(@"renditionWithKey:");
         SEL selUnsliced = NSSelectorFromString(@"unslicedImage");
         id store = [catalog respondsToSelector:selThemeStore]
             ? ((id (*)(id, SEL))objc_msgSend)(catalog, selThemeStore) : nil;
         id themeRend = (store && [store respondsToSelector:selRendWithKey])
-            ? ((id (*)(id, SEL, const void *))objc_msgSend)(store, selRendWithKey, paddedKey.bytes) : nil;
+            ? ((id (*)(id, SEL, const void *))objc_msgSend)(store, selRendWithKey, overflow ? overflow.bytes : words) : nil;
         if (themeRend && [themeRend respondsToSelector:selUnsliced]) {
             cgImg = ((CGImageRef (*)(id, SEL))objc_msgSend)(themeRend, selUnsliced);
             if (cgImg) CGImageRetain(cgImg);

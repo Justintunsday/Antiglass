@@ -67,7 +67,19 @@
 			<key>label</key>
 			<string>Icons and Symbols</string>
 			<key>footerText</key>
-			<string>These settings affect the Home Screen, Dock, folders, App Library, Spotlight, Settings, App Switcher, Notification Center and share sheet. After changing icons, tap “Apply Changes and Respring” or “Refresh Icon Cache”.</string>
+			<string>Keep this on across theme changes to leave icons and the live Clock to SnowBoard. Turn it off if SnowBoard is disabled. Apply and respring after switching, then reopen apps. Refresh clears only AntiGlass caches while on. These settings affect the Home Screen, Dock, folders, App Library, Spotlight, Settings, App Switcher, Notification Center and share sheet. After changing icons, tap “Apply Changes and Respring” or “Refresh Icon Cache”.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>preferSnowBoardIcons</string>
+			<key>label</key>
+			<string>Prefer SnowBoard Icons</string>
 		</dict>
 		<dict>
 			<key>cell</key>

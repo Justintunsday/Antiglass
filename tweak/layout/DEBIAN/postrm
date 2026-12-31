@@ -15,12 +15,8 @@ case "$1" in
             if [ "$1" = "purge" ]; then
                 rm -f "${ROOT}/var/mobile/Library/Preferences/com.ios18spec.classicui.plist" 2>/dev/null || true
             fi
-            CACHE_DIR="${ROOT}/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache"
-            if [ -d "$CACHE_DIR" ]; then
-                rm -rf "$CACHE_DIR"/* "$CACHE_DIR"/.antiglass-stamp 2>/dev/null || true
-            fi
+            rmdir "${ROOT}/private/var/tmp/ios18spec.snowboard" 2>/dev/null || true
         done
-        killall -9 iconservicesagent 2>/dev/null || true
         ;;
 esac
 exit 0

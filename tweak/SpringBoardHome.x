@@ -569,11 +569,16 @@ static CGFloat IOS18Compute26ExtraDockPad(CGFloat iconHeight, CGFloat scale) {
     return (CGFloat)AGComputeDockExtraPad(iconHeight, scale);
 }
 
+static BOOL IOS18UseClassicGrid(void) {
+    uint32_t mask = IOS18RuntimeFeatureMask();
+    return (mask & IOS18FeatHomeDock) && !(mask & IOS18FeatExternalIcons);
+}
+
 static struct IOS18IconImageInfo IOS18NormalizeIconImageInfo(struct IOS18IconImageInfo info) {
-    if (IOS18FeatOn(IOS18FeatHomeDock | IOS18FeatClassicIconGeom) &&
+    if ((IOS18UseClassicGrid() || IOS18FeatOn(IOS18FeatClassicIconGeom)) &&
         info.size.width >= 40.0 && info.size.width <= 90.0 &&
         fabs(info.size.width - info.size.height) < 0.5) {
-        if (IOS18FeatOn(IOS18FeatHomeDock) && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
+        if (IOS18UseClassicGrid() && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
             fabs(info.size.width - 64.0) < 0.01) {
             info.size = CGSizeMake(IOS18GridIconSide, IOS18GridIconSide);
         }
@@ -585,7 +590,7 @@ static struct IOS18IconImageInfo IOS18NormalizeIconImageInfo(struct IOS18IconIma
 }
 
 static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
-    if (IOS18FeatOn(IOS18FeatHomeDock) && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
+    if (IOS18UseClassicGrid() && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
         fabs(insets.left * 3.0 - 85.0) < 0.01 &&
         fabs(insets.right * 3.0 - 85.0) < 0.01) {
         insets.left = insets.right = IOS18GridInset;
@@ -754,11 +759,11 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 
 %hook SBHDefaultIconListLayoutProvider
 - (void)configureRootFolderConfiguration:(id)config forScreenType:(unsigned long long)screenType layoutOptions:(unsigned long long)options {
-    if (IOS18FeatOn(IOS18FeatHomeDock) && screenType == 21) {
+    if (IOS18UseClassicGrid() && screenType == 21) {
         atomic_store_explicit(&IOS18RegularGrid21, (options & 0x18) == 0, memory_order_relaxed);
     }
     %orig(config, screenType, options);
-    if (!IOS18FeatOn(IOS18FeatHomeDock) || !config || !IOS18ScreenHas26DockBloat(screenType)) return;
+    if (!IOS18UseClassicGrid() || !config || !IOS18ScreenHas26DockBloat(screenType)) return;
     id<IOS18DockVisualConfig> cfg = (id<IOS18DockVisualConfig>)config;
     if (![cfg respondsToSelector:@selector(dockViewHeight)] ||
         ![cfg respondsToSelector:@selector(setDockViewHeight:)]) return;
@@ -781,7 +786,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 }
 - (id)makeLayoutForIconLocation:(NSString *)location {
     id layout = %orig(location);
-    if (!IOS18FeatOn(IOS18FeatHomeDock) || !layout) return layout;
+    if (!IOS18UseClassicGrid() || !layout) return layout;
     BOOL dock = [location isEqualToString:@"SBIconLocationDock"];
     BOOL root = [location isEqualToString:@"SBIconLocationRootFolder"];
     unsigned long long st = [(id)self respondsToSelector:@selector(screenType)]
@@ -797,6 +802,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     UIEdgeInsets ins = [cfg portraitLayoutInsets];
     if (st == 21 && atomic_load_explicit(&IOS18RegularGrid21, memory_order_relaxed) &&
         fabs(info.size.width - IOS18GridIconSide) < 0.01) {
+        if (ins.left == IOS18GridInset && ins.right == IOS18GridInset) return layout;
         ins.left = ins.right = IOS18GridInset;
         [cfg setPortraitLayoutInsets:ins];
         return layout;
@@ -1367,16 +1373,21 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 %end
 
 // Hook ONLY the live Clock icon subclass (zero overhead on other 80+ Home Screen icons)
+static BOOL IOS18StyleLiveClock(void) {
+    uint32_t mask = IOS18RuntimeFeatureMask();
+    return (mask & IOS18FeatHomeWidgetsClock) && !(mask & IOS18FeatExternalIcons);
+}
+
 %hook SBHClockApplicationIconImageView
 + (id)hoursMinutesHandColorWithImageAppearance:(id)appearance {
-    if (IOS18FeatOn(IOS18FeatHomeWidgetsClock)) {
+    if (IOS18StyleLiveClock()) {
         return IOS18WantsDark(appearance) ? [UIColor whiteColor] : [UIColor blackColor];
     }
     return %orig(appearance);
 }
 - (id)contentsImage {
     UIImage *orig = %orig;
-    if (!IOS18FeatOn(IOS18FeatHomeWidgetsClock)) return orig;
+    if (!IOS18StyleLiveClock()) return orig;
     CGSize sz = (orig && orig.size.width >= 16.0) ? orig.size : ((UIView *)self).bounds.size;
     CGFloat sc = (orig && orig.scale >= 1.0) ? orig.scale : 3.0;
     id app = [(id<IOS18IconTraits>)self respondsToSelector:@selector(effectiveIconImageAppearance)]
@@ -1384,7 +1395,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     return IOS18ClassicClockFaceImage(sz, sc, IOS18WantsDark(app)) ?: orig;
 }
 - (void)setDisplayedImage:(UIImage *)image {
-    if (IOS18FeatOn(IOS18FeatHomeWidgetsClock) && image) {
+    if (IOS18StyleLiveClock() && image) {
         id app = [(id<IOS18IconTraits>)self respondsToSelector:@selector(effectiveIconImageAppearance)]
             ? [(id<IOS18IconTraits>)self effectiveIconImageAppearance] : nil;
         UIImage *face = IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(app));
@@ -1393,7 +1404,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     %orig(image);
 }
 - (void)updateImageContentsWithImage:(UIImage *)image imageAppearance:(id)appearance animated:(BOOL)animated shouldClearDisplayedLayer:(BOOL)layer {
-    if (IOS18FeatOn(IOS18FeatHomeWidgetsClock) && image) {
+    if (IOS18StyleLiveClock() && image) {
         UIImage *face = IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(appearance));
         if (face) { %orig(face, appearance, animated, YES); return; }
     }

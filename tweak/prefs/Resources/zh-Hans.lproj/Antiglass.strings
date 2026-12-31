@@ -18,8 +18,10 @@
 	<string>经典毛玻璃材质替换</string>
 	<key>Icons and Symbols</key>
 	<string>全系统图标与功能符号</string>
-	<key>These settings affect the Home Screen, Dock, folders, App Library, Spotlight, Settings, App Switcher, Notification Center and share sheet. After changing icons, tap “Apply Changes and Respring” or “Refresh Icon Cache”.</key>
-	<string>统一作用于主屏幕、Dock、文件夹、App 资源库、Spotlight、设置、多任务、通知中心与分享菜单。更改图标选项后建议点击「应用更改并注销主屏幕」或「刷新全系统图标缓存」。</string>
+	<key>Prefer SnowBoard Icons</key>
+	<string>优先使用 SnowBoard 图标</string>
+	<key>Keep this on across theme changes to leave icons and the live Clock to SnowBoard. Turn it off if SnowBoard is disabled. Apply and respring after switching, then reopen apps. Refresh clears only AntiGlass caches while on. These settings affect the Home Screen, Dock, folders, App Library, Spotlight, Settings, App Switcher, Notification Center and share sheet. After changing icons, tap “Apply Changes and Respring” or “Refresh Icon Cache”.</key>
+	<string>切换主题期间保持开启，图标及动态时钟由 SnowBoard 接管。停用 SnowBoard 后可关闭。切换开关后请应用更改并注销主屏幕，再重新打开应用。开启期间刷新只清理 AntiGlass 自有缓存。统一作用于主屏幕、Dock、文件夹、App 资源库、Spotlight、设置、多任务、通知中心与分享菜单。更改图标选项后建议点击「应用更改并注销主屏幕」或「刷新全系统图标缓存」。</string>
 	<key>iOS 18.5 System App Icons</key>
 	<string>经典 iOS 18.5 系统 App 图标</string>
 	<key>Remove Third-Party Icon Gloss</key>

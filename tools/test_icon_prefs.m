@@ -62,6 +62,53 @@ static void checkNotifications(void) {
     CHECK(([events isEqual:@[@kIOS18PurgeNotify, @kIOS18RefreshSBNotify]]));
 }
 
+static void checkTheme(void) {
+    NSDictionary *on = @{@"preferSnowBoardIcons": @YES};
+    NSDictionary *off = @{@"preferSnowBoardIcons": @NO};
+    CHECK(!IOS18ResolveExternalIcons(@{}, NO));
+    CHECK(IOS18ResolveExternalIcons(@{}, YES));
+    CHECK(IOS18ResolveExternalIcons(on, NO));
+    CHECK(!IOS18ResolveExternalIcons(off, YES));
+    CHECK(IOS18ResolveExternalIcons(@{@"preferSnowBoardIcons": @"invalid"}, NO));
+    for (int agent = 0; agent <= 1; ++agent) {
+        CHECK(AGIconAction(agent, YES, YES, NO) == AGIconsDropPrivate);
+        CHECK(AGIconAction(agent, YES, NO, YES) == AGIconsDropPrivate);
+        CHECK(AGIconAction(agent, YES, NO, NO) == AGIconsUnchanged);
+        CHECK(AGIconAction(agent, NO, NO, NO) == AGIconsUnchanged);
+        CHECK(AGIconAction(agent, NO, NO, YES) == (agent ? AGIconsReconcileShared : AGIconsDropPrivate));
+    }
+    uint32_t themed = IOS18MaskFromPrefsDictionary(on, NO);
+    CHECK(themed & IOS18FeatExternalIcons);
+    CHECK(!(themed & IOS18FeatIconPipelineMask));
+    CHECK(themed & IOS18FeatHomeWidgetsClock);
+    CHECK(themed & IOS18FeatHomeDock);
+    CHECK(themed & IOS18FeatSafeModeGuard);
+    CHECK(themed & IOS18FeatHomeSearchLibrary);
+    CHECK(!(IOS18MaskFromPrefsDictionary(on, YES) & IOS18FeatIconPipelineMask));
+    CHECK((IOS18MaskFromPrefsDictionary(off, YES) & IOS18FeatIconPipelineMask) == IOS18FeatIconPipelineMask);
+    CHECK(IOS18MaskFromPrefsDictionary(@{@"enabled": @NO, @"preferSnowBoardIcons": @YES}, NO) == 0);
+    [events removeAllObjects];
+    IOS18PostPrefsChange(off, on);
+    CHECK(([events isEqual:@[@kIOS18PrefsChangedNotify, @kIOS18IconPrefsChangedNotify, @kIOS18ApplyIconsNotify]]));
+    checkChange(on, off, YES);
+    checkChange(on, @{@"preferSnowBoardIcons": @YES, @"thirdPartyDeGlass": @NO}, NO);
+    checkChange(@{}, @{@"followLowPowerMode": @NO}, YES);
+    checkChange(@{}, @{@"performanceProfile": @2}, YES);
+    checkChange(@{}, @{@"adaptiveCacheBudget": @NO}, YES);
+    uint32_t active = IOS18MaskFromPrefsDictionary(off, NO);
+    CHECK(IOS18ShouldSyncIconMirror(0, active));
+    CHECK(!IOS18ShouldSyncIconMirror(active, themed));
+    CHECK(IOS18ShouldSyncIconMirror(themed, active));
+    unsigned scans = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        uint32_t next = active ^ IOS18FeatAppSafari;
+        scans += IOS18ShouldSyncIconMirror(active, next);
+        active = next;
+    }
+    CHECK(!scans);
+    printf("1000 unrelated preference changes, mirror sync decisions 1000 -> %u\n", scans);
+}
+
 static void checkMirror(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -139,6 +186,10 @@ static void checkValidatedPersistenceAndUpgrade(void) {
         CHECK(chmod(lockedDir.fileSystemRepresentation, 0755) == 0);
     }
 
+    CHECK([@"invalid" writeToFile:canonical atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    CHECK([@"invalid" writeToFile:mirror atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    CHECK(IOS18ExternalIcons(IOS18LoadValidatedPrefsAtPaths(canonical, mirror, NULL)));
+
     // 5. Unified reset clears both canonical and mirror cleanly
     CHECK(IOS18ResetValidatedPrefsAtPaths(canonical, mirror, NO));
     CHECK(access(canonical.fileSystemRepresentation, F_OK) != 0);
@@ -150,6 +201,7 @@ static void checkValidatedPersistenceAndUpgrade(void) {
 int main(void) {
     @autoreleasepool {
         checkNotifications();
+        checkTheme();
         checkMirror();
         checkValidatedPersistenceAndUpgrade();
         puts("Preference notifications, mirror, corruption recovery, save failure, and upgrade checks passed.");

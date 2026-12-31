@@ -1,10 +1,23 @@
 #!/bin/sh
 set +e
 
+# Public package ID only. Do not inspect theme files or private preferences.
+# Unknown status preserves the previous hint. Never follow a marker symlink
+# to write data, and never purge the shared system cache in package scripts.
+status=$(dpkg-query -W -f='${Status}' com.spark.snowboard 2>/dev/null)
+result=$?
 for ROOT in "" "/rootfs"; do
     SRC_ICONS="${ROOT}/var/mobile/Library/IOS18Icons"
     MIRROR_ICONS="${ROOT}/private/var/tmp/ios18spec-icons"
-    CACHE_DIR="${ROOT}/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache/Library/Caches/com.apple.IconsCache"
+    marker="${ROOT}/private/var/tmp/ios18spec.snowboard"
+    case "$status" in
+        *" ok installed"|*" ok unpacked"|*" ok triggers-pending"|*" ok triggers-awaited")
+            mkdir "$marker" 2>/dev/null || true ;;
+        *" ok config-files"|*" ok not-installed"|"")
+            if [ "$result" -eq 0 ] || [ "$result" -eq 1 ]; then
+                rmdir "$marker" 2>/dev/null || true
+            fi ;;
+    esac
 
     if [ -d "$SRC_ICONS" ]; then
         mkdir -p "$MIRROR_ICONS/dark" 2>/dev/null || true
@@ -30,10 +43,5 @@ for ROOT in "" "/rootfs"; do
     # Clear stale Safe Mode boot markers on package install/upgrade.
     rm -f "${ROOT}/private/var/tmp/ios18spec.safemode" "${ROOT}/private/var/tmp/ios18spec-boot-state.txt" 2>/dev/null || true
 
-    if [ -d "$CACHE_DIR" ]; then
-        rm -rf "$CACHE_DIR"/* "$CACHE_DIR"/.antiglass-stamp 2>/dev/null || true
-    fi
 done
-
-killall -9 iconservicesagent 2>/dev/null || true
 exit 0
