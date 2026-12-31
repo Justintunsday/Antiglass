@@ -348,6 +348,23 @@ static void test_performance_and_memory_budgets(void) {
     AGCacheBudget crit = AGComputeAdaptiveCacheBudget(
         8 * GiB, AGProcessRoleIconServicesAgent, AGPerfProfilePerformance, true, false, false, AGThermalNominal, AGMemPressureCritical);
     CHECK(crit.decodedPNGBytes == 1024u * 1024u && crit.localImagesBytes == 1024u * 1024u);
+
+    // The first snapshot initializes both caches; repeating an identical
+    // budget is a no-op; independent count/byte changes are not lost.
+    AGCacheBudgetSnapshot snapshot = {0};
+    const unsigned both = AGCacheBudgetPNGChanged | AGCacheBudgetLocalChanged;
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, sb8g) == both);
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, sb8g) == 0);
+    AGCacheBudget altered = sb8g;
+    altered.localImagesCount--;
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, altered) == AGCacheBudgetLocalChanged);
+    altered.decodedPNGBytes--;
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, altered) == AGCacheBudgetPNGChanged);
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, sbLP) == both);
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, crit) == both);
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, crit) == 0);
+    CHECK(AGUpdateCacheBudgetSnapshot(&snapshot, sb8g) == both);
+    CHECK(snapshot.initialized && snapshot.budget.localImagesBytes == sb8g.localImagesBytes);
 }
 
 int main(void) {

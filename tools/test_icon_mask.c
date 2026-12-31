@@ -19,6 +19,38 @@ static IOS18MaskBounds reference(const uint8_t *data, size_t stride, size_t w, s
     return b.right ? b : (IOS18MaskBounds){0};
 }
 
+// Previous v0.1.2 edge scan, for incremental performance comparison.
+static IOS18MaskBounds previousEdgeScan(const uint8_t *alpha, size_t stride,
+                                                   size_t width, size_t height) {
+    IOS18MaskBounds bounds = {0};
+    if (!alpha || !width || stride < width) return bounds;
+
+    for (size_t y = 0; y < height; ++y) {
+        const uint8_t *row = alpha + y * stride;
+        size_t x = 0;
+        while (width - x >= 8 && IOS18EightTransparent(row + x)) x += 8;
+        while (x < width && row[x] < 9) ++x;
+        if (x == width) continue;
+
+        if (!bounds.right) {
+            bounds.left = x;
+            bounds.top = y;
+        } else if (x < bounds.left) {
+            bounds.left = x;
+        }
+        bounds.bottom = y + 1;
+
+        // The interior cannot change the bounds. Only search the right
+        // margin beyond the known edge and the first visible pixel.
+        size_t limit = bounds.right > x + 1 ? bounds.right : x + 1;
+        size_t end = width;
+        while (end - limit >= 8 && IOS18EightTransparent(row + end - 8)) end -= 8;
+        while (end > limit && row[end - 1] < 9) --end;
+        bounds.right = end;
+    }
+    return bounds;
+}
+
 static void check(const uint8_t *data, size_t stride, size_t w, size_t h) {
     IOS18MaskBounds a = reference(data, stride, w, h);
     IOS18MaskBounds b = IOS18FindMaskBounds(data, stride, w, h);
@@ -43,6 +75,19 @@ static double measure(IOS18MaskBounds (*scan)(const uint8_t *, size_t, size_t, s
 }
 
 int main(int argc, char **argv) {
+    // Exhaust every byte value in every lane, including intentionally
+    // unaligned vectors. Other lanes are faint but still invisible.
+    uint8_t storage[10];
+    for (size_t lane = 0; lane < 8; ++lane) {
+        for (unsigned value = 0; value <= 255; ++value) {
+            memset(storage, 8, sizeof storage);
+            storage[lane + 1] = (uint8_t)value;
+            if (IOS18EightBelowThreshold(storage + 1) != (value < 9)) {
+                fprintf(stderr, "Threshold mismatch at lane %zu, alpha %u\n", lane, value);
+                return EXIT_FAILURE;
+            }
+        }
+    }
     srand(42);
     for (size_t w = 1; w <= 129; ++w) {
         for (size_t pad = 0; pad < 9; ++pad) {
@@ -54,6 +99,8 @@ int main(int argc, char **argv) {
             check(data, stride, w, h);
             for (size_t y = 0; y < h; ++y) memset(data + y * stride, 0, w);
             check(data, stride, w, h); // opaque padding must be ignored
+            for (size_t y = 0; y < h; ++y) memset(data + y * stride, 8, w);
+            check(data, stride, w, h); // faint nonzero rows are also empty
             data[0] = 8;
             data[(h - 1) * stride + w - 1] = 9;
             check(data, stride, w, h);
@@ -79,7 +126,20 @@ int main(int argc, char **argv) {
         if (argc > 1 && !strcmp(argv[1], "--bench")) {
             double before = measure(reference, data, w);
             double after = measure(IOS18FindMaskBounds, data, w);
-            printf("%zu px, 200 scans, CPU ms: full %.2f, edge %.2f\n", w, before, after);
+            double old = measure(previousEdgeScan, data, w);
+            printf("%zu px, 200 scans, CPU ms: full %.2f, previous-edge %.2f, current-edge %.2f\n",
+                   w, before, old, after);
+            for (size_t y = 0; y < w; ++y) {
+                for (size_t x = 0; x < w; ++x) {
+                    if (x < w / 4 || x >= 3 * w / 4 || y < w / 4 || y >= 3 * w / 4)
+                        data[y * w + x] = 8;
+                }
+            }
+            check(data, w, w, w);
+            old = measure(previousEdgeScan, data, w);
+            after = measure(IOS18FindMaskBounds, data, w);
+            printf("%zu px, 200 faint-halo scans, CPU ms: previous-edge %.2f, current-edge %.2f\n",
+                   w, old, after);
         }
         free(data);
     }

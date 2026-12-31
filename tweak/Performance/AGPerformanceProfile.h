@@ -41,6 +41,37 @@ typedef struct {
     size_t localImagesCount;
 } AGCacheBudget;
 
+// The renderer serializes this snapshot with its existing cache lock. Compute
+// budgets on preference/power/thermal/pressure events rather than each lookup.
+// Independent change bits also avoid touching an unchanged NSCache's limits.
+typedef struct {
+    AGCacheBudget budget;
+    bool initialized;
+} AGCacheBudgetSnapshot;
+
+enum {
+    AGCacheBudgetPNGChanged = 1u << 0,
+    AGCacheBudgetLocalChanged = 1u << 1,
+};
+
+static inline unsigned AGUpdateCacheBudgetSnapshot(AGCacheBudgetSnapshot *snapshot,
+                                                    AGCacheBudget next) {
+    unsigned changed = 0;
+    if (!snapshot->initialized ||
+        snapshot->budget.decodedPNGBytes != next.decodedPNGBytes ||
+        snapshot->budget.decodedPNGCount != next.decodedPNGCount) {
+        changed |= AGCacheBudgetPNGChanged;
+    }
+    if (!snapshot->initialized ||
+        snapshot->budget.localImagesBytes != next.localImagesBytes ||
+        snapshot->budget.localImagesCount != next.localImagesCount) {
+        changed |= AGCacheBudgetLocalChanged;
+    }
+    snapshot->budget = next;
+    snapshot->initialized = true;
+    return changed;
+}
+
 static inline const char *AGPerformanceProfileName(AGPerformanceProfile profile) {
     switch (profile) {
         case AGPerfProfilePerformance: return "Performance";
