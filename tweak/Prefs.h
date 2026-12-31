@@ -18,6 +18,12 @@
 #define kIOS18PrefsMirrorPath    @"/private/var/tmp/ios18spec-prefs.plist"
 
 #define kIOS18PrefsChangedNotify     "com.ios18spec.classicui.prefsChanged"
+#define kAGYieldIconsNotify          "com.ios18spec.classicui.yieldIcons"
+#define kAGShellPrefsNotify          "com.ios18spec.classicui.ui.springboard"
+#define kAGPhonePrefsNotify          "com.ios18spec.classicui.ui.phone"
+#define kAGCalculatorPrefsNotify     "com.ios18spec.classicui.ui.calculator"
+#define kAGSafariPrefsNotify         "com.ios18spec.classicui.ui.safari"
+#define kAGMusicPrefsNotify          "com.ios18spec.classicui.ui.music"
 #define kIOS18IconPrefsChangedNotify "com.ios18spec.classicui.iconPrefsChanged"
 #define kIOS18ApplyIconsNotify       "com.ios18spec.classicui.applyIconPrefs"
 #define kIOS18PurgeNotify            "com.ios18spec.classicui.purgeIcons"
@@ -234,6 +240,9 @@ static inline BOOL IOS18SaveValidatedPrefsAtPaths(NSDictionary *dict,
         mirrored = IOS18WritePrefsMirror(data, mirror);
     }
 
+    // App-specific edits normally bypass SpringBoard. Preserve its existing
+    // repair path if the canonical save succeeded but the mirror failed.
+    if (canonicalSaved && !mirrored && syncCFPrefs) notify_post(kIOS18PrefsChangedNotify);
     return canonicalSaved || (mirrored && !canonicalExistsAndValid);
 }
 
@@ -351,7 +360,37 @@ static inline BOOL IOS18IconRenderingChanged(uint32_t before, uint32_t after) {
     return ((before ^ after) & IOS18FeatIconPipelineMask) != 0;
 }
 
+// Only keys whose hooks are installed in a single process belong here.
+// Keep the global channel for resets, unknown keys and mixed edits.
+static inline const char *AGLocalPrefsChannel(NSDictionary *before, NSDictionary *after) {
+    if (!after.count || after.count < before.count || after.count > before.count + 1) return NULL;
+    NSString *changed = nil;
+    for (NSString *key in after) {
+        id old = before[key], next = after[key];
+        if (old == next || [next isEqual:old]) continue;
+        if (changed || ![key isKindOfClass:NSString.class] || ![next isKindOfClass:NSNumber.class])
+            return NULL;
+        changed = key;
+    }
+    // A same-size edit must replace a value, never remove and add keys.
+    if (!changed || (after.count == before.count && !before[changed])) return NULL;
+    if ([changed isEqual:@"homeDock"] || [changed isEqual:@"homeFolders"] ||
+        [changed isEqual:@"homeWidgetsAndClock"] || [changed isEqual:@"classicAppZoom"] ||
+        [changed isEqual:@"controlCenter"]) return kAGShellPrefsNotify;
+    if ([changed isEqual:@"appPhone"]) return kAGPhonePrefsNotify;
+    if ([changed isEqual:@"appCalculator"]) return kAGCalculatorPrefsNotify;
+    if ([changed isEqual:@"appSafari"]) return kAGSafariPrefsNotify;
+    if ([changed isEqual:@"appMusic"]) return kAGMusicPrefsNotify;
+    return NULL;
+}
+
+static inline BOOL AGAcceptIconUpdate(BOOL yieldOnly, NSDictionary *saved) {
+    return !yieldOnly || IOS18ExternalIcons(saved);
+}
+
 static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *after) {
+    const char *channel = AGLocalPrefsChannel(before, after);
+    if (channel && notify_post(channel) == NOTIFY_STATUS_OK) return;
     notify_post(kIOS18PrefsChangedNotify);
     uint32_t oldIcons = IOS18IconPreferences(before);
     uint32_t newIcons = IOS18IconPreferences(after);
@@ -367,7 +406,7 @@ static inline void IOS18PostPrefsChange(NSDictionary *before, NSDictionary *afte
         notify_post(kIOS18IconPrefsChangedNotify);
     }
     // Yield immediately. Returning ownership still follows explicit Apply.
-    if (yield) notify_post(kIOS18ApplyIconsNotify);
+    if (yield) notify_post(kAGYieldIconsNotify);
 }
 
 // Only the agent listens for Apply. Compare against its running configuration

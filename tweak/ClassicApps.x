@@ -7,6 +7,7 @@
 //
 
 #import "Common.h"
+#import "Performance/AGLayoutSelection.h"
 #import <string.h>
 
 @protocol IOS18NumberPadButtonProto <NSObject>
@@ -257,14 +258,18 @@ static BOOL IOS18CalcRebuildBackdropForContainer(UIView *container) {
     };
     for (int i = 0; i < 6; i++) { sig ^= hdr[i]; sig *= 1099511628211ULL; }
 
-    NSMutableArray<UIView *> *wrappers = [NSMutableArray arrayWithCapacity:52];
-    for (UIView *sib in container.subviews) {
+    NSArray<UIView *> *snapshot = container.subviews;
+    NSMutableArray *overflow = AGLayoutOverflow(snapshot.count);
+    uint64_t selected = 0;
+    NSUInteger index = 0;
+    for (UIView *sib in snapshot) {
+        NSUInteger position = index++;
         if (sib.hidden || sib.alpha < 0.05) continue;
         CGRect f = sib.frame;
         if (f.size.width < 20.0 || f.size.height < 20.0) continue;
         UIView *glass = IOS18CalcGlassChild(sib);
         if (!glass) continue;
-        [wrappers addObject:sib];
+        AGSelectLayoutChild(&selected, overflow, position, sib);
         sig ^= (uintptr_t)(__bridge void *)sib;
         sig *= 1099511628211ULL;
         sig ^= (uintptr_t)(__bridge void *)glass;
@@ -284,6 +289,7 @@ static BOOL IOS18CalcRebuildBackdropForContainer(UIView *container) {
         return NO;
     }
 
+    NSArray<UIView *> *wrappers = AGLayoutChildren(snapshot, selected, overflow);
     NSMutableArray<NSNumber *> *ys = [NSMutableArray arrayWithCapacity:12];
     for (UIView *w in wrappers) IOS18InsertUniqueCoord(ys, CGRectGetMidY(w.frame));
     if (wrappers.count < 4 || ys.count < 2) {
