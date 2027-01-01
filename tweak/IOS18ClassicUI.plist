@@ -11,6 +11,8 @@
 			<string>com.apple.UIKit</string>
 			<string>com.apple.Preferences</string>
 			<string>com.apple.mobilesafari</string>
+			<string>com.apple.mobileslideshow</string>
+			<string>com.apple.camera</string>
 			<string>com.apple.springboard</string>
 			<string>com.apple.PosterBoard</string>
 		</array>

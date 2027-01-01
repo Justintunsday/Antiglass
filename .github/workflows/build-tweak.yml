@@ -5,6 +5,11 @@ on:
     branches: [ main ]
     paths:
       - 'tweak/**'
+      - 'tools/home_launch_audit.py'
+      - 'tools/test_home_launch_audit.py'
+      - 'tools/media_app_audit.py'
+      - 'tools/test_media_app_audit.py'
+      - 'tools/test_camera_bar_layout.c'
       - 'tools/test_icon_mask.c'
       - 'tools/test_icon_bevel.c'
       - 'tools/test_icon_prefs.m'
@@ -31,6 +36,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Verify media bundle inspection and camera control geometry
+        run: |
+          python3 -m unittest discover -s tools -p 'test_*_audit.py'
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_camera_bar_layout.c -lm -o "$RUNNER_TEMP/test-camera-bar"
+          "$RUNNER_TEMP/test-camera-bar"
 
       - name: Compare icon mask bounds with the reference scan
         run: |

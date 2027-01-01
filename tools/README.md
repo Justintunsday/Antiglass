@@ -36,3 +36,16 @@ py tools/objc_header_diff.py `
   --frameworks SpringBoardHome CoreMaterial CoverSheet PosterKit PaperBoardUI `
   --out-md local_work/diff_focused.md
 ```
+
+## 主屏和媒体应用检查
+
+`home_launch_audit.py` 读取已知 iPhone 12 样本的 SpringBoard 框架，核对两个组件缩放开关、无 Home 键的弹簧默认值和指定纵坐标的示例值。它不会打开或修改设备。
+
+`media_app_audit.py` 读取本地的 Photos（旧版 MobileSlideShow）和 Camera 主应用目录。可通过 `--frameworks` 传入同一固件的 SpringBoard、SpringBoardHome、CameraUI 和 PhotosUICore 镜像目录，比较选定方法名的存在情况。结果不包含二进制内容。详见[媒体应用复核步骤](../docs/media-apps-23G90.md)和[主屏启动对比](../docs/iphone12-launch-14-18.md)。
+
+```sh
+mkdir -p local_work
+python3 -m unittest discover -s tools -p 'test_*_audit.py'
+cc -std=c11 -O2 -Wall -Wextra -Werror tools/test_camera_bar_layout.c -lm -o local_work/test-camera-bar
+local_work/test-camera-bar
+```

@@ -300,6 +300,32 @@
 			<string>Music: Docked MiniPlayer</string>
 		</dict>
 
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>appPhotos</string>
+			<key>label</key>
+			<string>Photos — Unified Library (Beta)</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.ios18spec.classicui</string>
+			<key>key</key>
+			<string>appCamera</string>
+			<key>label</key>
+			<string>Camera — Classic Controls (Beta)</string>
+		</dict>
+
 		<!-- 6. Advanced & Diagnostics -->
 		<dict>
 			<key>cell</key>

@@ -44,6 +44,9 @@ typedef NS_OPTIONS(uint32_t, IOS18FeatureMask) {
     IOS18FeatAppMusic           = (1u << 18), // Apple Music docked mini-player, buttons & avatar
     IOS18FeatLegacyBlur         = (1u << 19), // Fixed-light recipe-19 blur (default OFF)
     IOS18FeatDebugLog           = (1u << 20), // Opt-in diagnostic disk logging (default OFF)
+    // Bits 21-24 are already used on development/v0.1.2.
+    IOS18FeatAppPhotos          = (1u << 25), // Experimental, evaluated on process launch
+    IOS18FeatAppCamera          = (1u << 26),
 };
 
 enum : uint32_t {
@@ -197,6 +200,8 @@ static inline uint32_t IOS18ReadPrefsMask(BOOL iconsOnly) {
     if (IOS18PrefsBool(dict, @"appCalculator", YES))             m |= IOS18FeatAppCalculator;
     if (IOS18PrefsBool(dict, @"appSafari", YES))                 m |= IOS18FeatAppSafari;
     if (IOS18PrefsBool(dict, @"appMusic", YES))                  m |= IOS18FeatAppMusic;
+    if (IOS18PrefsBool(dict, @"appPhotos", NO))                 m |= IOS18FeatAppPhotos;
+    if (IOS18PrefsBool(dict, @"appCamera", NO))                 m |= IOS18FeatAppCamera;
     if (IOS18PrefsBool(dict, @"legacyBlur", NO) || IOS18PrefsFlagFileExists("legacyblur")) {
         m |= IOS18FeatLegacyBlur;
     }

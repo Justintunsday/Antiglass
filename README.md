@@ -4,6 +4,11 @@ Clean-room architecture specifications, analysis tools, and a working **RootHide
 
 > **Scope & Legal Compliance Notice**: This repository is strictly a clean-room UI restoration and research project targeting local virtual machines. It contains **no** jailbreak exploits, code-signing bypasses, IPSW firmware images, system binaries, extracted private frameworks, or copyrighted Apple visual assets. See [docs/05-legal-and-compliance.md](docs/05-legal-and-compliance.md) for details.
 
+## Research branch
+
+- [Home Screen launches on iPhone 12, iOS 14.7.1 and 18.5](docs/iphone12-launch-14-18.md) covers icon taps, widget actions, animation origins and spring settings.
+- [Photos and Camera on 23G90](docs/media-apps-23G90.md) documents two opt-in experiments in `1:0.1.1~beta1+lang1.media1`. They select the single-page Photos library and adapt the native Camera mode dial. Device and visual testing are pending.
+
 ## Current Status
 
 [Download antiglass v0.1.1 Beta 1](https://github.com/Justintunsday/ios18-ui-restoration-spec/releases/tag/v0.1.1) · [Compare with v0.1](https://github.com/Justintunsday/ios18-ui-restoration-spec/compare/v0.1...v0.1.1)

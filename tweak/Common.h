@@ -22,7 +22,9 @@ typedef NS_ENUM(uint8_t, IOS18ProcessKind) {
     IOS18ProcCalculator,
     IOS18ProcSafari,
     IOS18ProcMusic,
-    IOS18ProcIconServicesAgent
+    IOS18ProcIconServicesAgent,
+    IOS18ProcPhotos,
+    IOS18ProcCamera
 };
 
 extern _Atomic(uint32_t) kIOS18FeatureMask;
@@ -105,3 +107,5 @@ extern void IOS18InitPhoneClassic(void);
 extern void IOS18InitCalculatorClassic(void);
 extern void IOS18InitSafariClassic(void);
 extern void IOS18InitMusicClassic(void);
+extern void IOS18InitMediaApps(IOS18ProcessKind kind, uint32_t initialMask);
+extern void IOS18InstallCameraDial(void);

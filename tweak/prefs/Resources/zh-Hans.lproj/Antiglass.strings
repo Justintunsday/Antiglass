@@ -132,5 +132,9 @@
 	<string>是否立即注销主屏幕使所有默认项生效？</string>
 	<key>Later</key>
 	<string>稍后</string>
+	<key>Photos — Unified Library (Beta)</key>
+	<string>照片（图库与精选集单页，测试版）</string>
+	<key>Camera — Classic Controls (Beta)</key>
+	<string>相机（经典控制栏，测试版）</string>
 </dict>
 </plist>

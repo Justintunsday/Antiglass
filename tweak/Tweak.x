@@ -617,6 +617,12 @@ extern void AGInstallGlassSettings(void);
             kIOS18ProcKind = IOS18ProcSafari;
         } else if ([procName isEqualToString:@"Music"]) {
             kIOS18ProcKind = IOS18ProcMusic;
+        } else if ([procName isEqualToString:@"Photos"] &&
+                   [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.mobileslideshow"]) {
+            kIOS18ProcKind = IOS18ProcPhotos;
+        } else if ([procName isEqualToString:@"Camera"] &&
+                   [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.camera"]) {
+            kIOS18ProcKind = IOS18ProcCamera;
         }
 
         uint32_t initialMask = IOS18ReadPrefsMask(NO);
@@ -717,6 +723,10 @@ extern void AGInstallGlassSettings(void);
                 break;
             case IOS18ProcPhone:
                 if (initialMask & IOS18FeatAppPhone) IOS18InitPhoneClassic();
+                break;
+            case IOS18ProcPhotos:
+            case IOS18ProcCamera:
+                IOS18InitMediaApps(kIOS18ProcKind, initialMask);
                 break;
             case IOS18ProcCalculator:
                 if (initialMask & IOS18FeatAppCalculator) IOS18InitCalculatorClassic();

@@ -30,6 +30,18 @@ class SettingsLanguageTests(unittest.TestCase):
                 self.assertNotRegex(english, HAN)
                 self.assertRegex(chinese, HAN)
 
+    def test_media_features_are_opt_in(self):
+        schema = plistlib.loads((RESOURCES / "Root.plist").read_bytes())
+        prefs = (TWEAK / "Prefs.h").read_text()
+        for key in ("appPhotos", "appCamera"):
+            with self.subTest(key=key):
+                items = [item for item in schema["items"] if item.get("key") == key]
+                self.assertEqual(len(items), 1)
+                self.assertIs(items[0]["default"], False)
+                self.assertEqual(items[0]["cell"], "PSSwitchCell")
+                self.assertIn(f'IOS18PrefsBool(dict, @"{key}", NO)', prefs)
+                self.assertNotIn("IOS18FeatApp" + key[3:], prefs.split("IOS18FeatDefaultMask =")[1].split(",")[0])
+
     def test_english_diagnostics(self):
         for path in TWEAK.rglob("*"):
             if path.suffix not in (".x", ".m", ".h"):
