@@ -111,7 +111,7 @@ jobs:
             tar -xf "$RUNNER_TEMP/check-$tag"/control.tar.* -C "$RUNNER_TEMP/check-$tag"
             local root="$RUNNER_TEMP/data-$tag"
             local arch=iphoneos-arm64e
-            if [ "$tag" = rootless ]; then
+            if [ "$tag" = rootless ] || [ "$tag" = ibolo ]; then
               root="$root/var/jb"
               if [ -e "$root/var/jb" ]; then
                 echo "ERROR: Rootless package contains a duplicate /var/jb prefix"
@@ -187,6 +187,22 @@ jobs:
           cp packages/*.deb "$RUNNER_TEMP/out-rootless/antiglass_iphoneos-arm64.deb"
           verify_deb "$(ls "$RUNNER_TEMP"/out-rootless/*.deb | head -n1)" "rootless"
 
+          # Keep the D47 build independent from the standard Rootless artifact.
+          mkdir -p "$RUNNER_TEMP/out-ibolo"
+          sed -i '' 's/^Version:.*/Version: 1:0.1.1~beta1+local.d47.2/' control
+          mv packages "$RUNNER_TEMP/standard-packages"
+          mv .theos "$RUNNER_TEMP/standard-intermediates"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless AG_IBOLO_D47=1
+          cp packages/*.deb "$RUNNER_TEMP/out-ibolo/AntiGlass-D47_iphoneos-arm64.deb"
+          verify_deb "$RUNNER_TEMP/out-ibolo/AntiGlass-D47_iphoneos-arm64.deb" ibolo
+          for name in IOS18ClassicUI IOS18ClassicIcons; do
+            file="var/jb/Library/MobileSubstrate/DynamicLibraries/$name.dylib"
+            if cmp -s "$RUNNER_TEMP/data-rootless/$file" "$RUNNER_TEMP/data-ibolo/$file"; then
+              echo "D47 build unexpectedly matches the stock binary for $name"
+              exit 1
+            fi
+          done
+
           # Restore default control
           git checkout -- control || true
           ls -lh "$RUNNER_TEMP/out-roothide/" "$RUNNER_TEMP/out-rootless/"
@@ -203,4 +219,11 @@ jobs:
         with:
           name: IOS18ClassicUI-rootless-deb
           path: ${{ runner.temp }}/out-rootless/*.deb
+          if-no-files-found: error
+
+      - name: Upload D47 Rootless test artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: AntiGlass-D47-rootless
+          path: ${{ runner.temp }}/out-ibolo/*.deb
           if-no-files-found: error

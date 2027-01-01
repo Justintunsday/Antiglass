@@ -1329,17 +1329,26 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 }
 %end
 
+// D47 uses the system clock face and hands rendered by the corrected GPU path.
+static inline BOOL AGClassicClockEnabled(void) {
+#if defined(AG_IBOLO_D47)
+    return NO;
+#else
+    return IOS18FeatOn(IOS18FeatHomeWidgetsClock);
+#endif
+}
+
 // Hook ONLY the live Clock icon subclass (zero overhead on other 80+ Home Screen icons)
 %hook SBHClockApplicationIconImageView
 + (id)hoursMinutesHandColorWithImageAppearance:(id)appearance {
-    if (IOS18FeatOn(IOS18FeatHomeWidgetsClock)) {
+    if (AGClassicClockEnabled()) {
         return IOS18WantsDark(appearance) ? [UIColor whiteColor] : [UIColor blackColor];
     }
     return %orig(appearance);
 }
 - (id)contentsImage {
     UIImage *orig = %orig;
-    if (!IOS18FeatOn(IOS18FeatHomeWidgetsClock)) return orig;
+    if (!AGClassicClockEnabled()) return orig;
     CGSize sz = (orig && orig.size.width >= 16.0) ? orig.size : ((UIView *)self).bounds.size;
     CGFloat sc = (orig && orig.scale >= 1.0) ? orig.scale : 3.0;
     id app = [(id<IOS18IconTraits>)self respondsToSelector:@selector(effectiveIconImageAppearance)]
@@ -1347,7 +1356,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     return IOS18ClassicClockFaceImage(sz, sc, IOS18WantsDark(app)) ?: orig;
 }
 - (void)setDisplayedImage:(UIImage *)image {
-    if (IOS18FeatOn(IOS18FeatHomeWidgetsClock) && image) {
+    if (AGClassicClockEnabled() && image) {
         id app = [(id<IOS18IconTraits>)self respondsToSelector:@selector(effectiveIconImageAppearance)]
             ? [(id<IOS18IconTraits>)self effectiveIconImageAppearance] : nil;
         UIImage *face = IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(app));
@@ -1356,7 +1365,7 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
     %orig(image);
 }
 - (void)updateImageContentsWithImage:(UIImage *)image imageAppearance:(id)appearance animated:(BOOL)animated shouldClearDisplayedLayer:(BOOL)layer {
-    if (IOS18FeatOn(IOS18FeatHomeWidgetsClock) && image) {
+    if (AGClassicClockEnabled() && image) {
         UIImage *face = IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(appearance));
         if (face) { %orig(face, appearance, animated, YES); return; }
     }

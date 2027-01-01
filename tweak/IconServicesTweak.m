@@ -568,6 +568,10 @@ static id IOS18DebevelIFImageIfNeeded(id ifImg, CGSize size, double scale) {
 static IOS18ClassicAppIconResource *IOS18CreateClassicResourceForBundleID(IOS18ClassicIconIndex *index, NSString *bid) {
     // Keep Calendar dynamic across every surface.
     if (!index || !bid.length || [bid isEqualToString:@"com.apple.mobilecal"]) return nil;
+#if defined(AG_IBOLO_D47)
+    // Keep live Clock assets out of the optional static icon catalogue.
+    if ([bid isEqualToString:@"com.apple.mobiletimer"]) return nil;
+#endif
     NSString *light = index.lightPaths[bid];
     NSString *dark = index.darkPaths[bid];
     if (!light && !dark) return nil;

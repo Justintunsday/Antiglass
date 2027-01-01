@@ -15,6 +15,14 @@ IOS18ClassicIcons_CFLAGS = -fobjc-arc -O2 -fvisibility=hidden -Wall -Wextra
 IOS18ClassicIcons_FRAMEWORKS = Foundation CoreGraphics ImageIO
 IOS18ClassicIcons_INSTALL_PATH = /Library/MobileSubstrate/DynamicLibraries
 
+ifeq ($(AG_IBOLO_D47),1)
+ifneq ($(THEOS_PACKAGE_SCHEME),rootless)
+$(error D47 requires THEOS_PACKAGE_SCHEME=rootless)
+endif
+IOS18ClassicUI_CFLAGS += -DAG_IBOLO_D47=1
+IOS18ClassicIcons_CFLAGS += -DAG_IBOLO_D47=1
+endif
+
 SUBPROJECTS += prefs
 
 include $(THEOS_MAKE_PATH)/tweak.mk
