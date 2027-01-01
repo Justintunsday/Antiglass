@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>从主屏打开 App · iPhone 12 | Antiglass</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",system-ui,sans-serif;color:#152432;background:#f3f5f6;--blue:#235cbc;--teal:#007462;--line:#dce3e7;--muted:#536578}
+*{box-sizing:border-box}
+body{margin:0}
+main{width:min(1048px,93vw);margin:0 auto;padding:26px 0 36px}
+nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+nav{font-size:13px;letter-spacing:.05em;color:var(--muted);padding:0 0 16px;border-bottom:1px solid var(--line)}
+nav b{display:flex;align-items:center;gap:10px;text-transform:uppercase;letter-spacing:.16em;color:#1e374a}
+nav b:before{content:"";width:14px;height:14px;display:block;border:3px double currentColor;border-radius:50%}
+h1{font-size:clamp(28px,4vw,42px);line-height:1.23;letter-spacing:-.035em;margin:30px 0 10px}
+p{margin:0;line-height:1.68}
+.lead{font-size:16px;color:var(--muted)}
+section,article{border-radius:19px;border:1px solid var(--line);background:white}
+section{margin-top:24px;padding:22px}
+h2{font-size:18px;margin:0 0 14px}
+h2 small{font:600 12px ui-monospace,monospace;letter-spacing:.04em;color:var(--muted);padding-right:12px;vertical-align:2px}
+.choices{display:grid;gap:10px;grid-template-columns:repeat(4,1fr)}
+button{font:inherit;line-height:1.4;text-align:left;color:inherit;cursor:pointer;background:white;border:1px solid #cbd5df;border-radius:13px;padding:15px;display:flex;gap:10px;align-items:center;font-weight:600;min-height:62px}
+button span span{font-size:13px;font-weight:400;display:block;color:var(--muted);margin-top:4px}
+button svg{width:24px;height:24px;flex:none}
+button[aria-pressed=true]{color:#0e4ba1;background:#edf4ff;border-color:#326aca;box-shadow:0 0 0 1px #326aca inset}
+button:focus-visible,input:focus-visible{outline:3px solid #9e4414;outline-offset:4px}
+button:hover{border-color:#326aca}
+input{accent-color:var(--blue)}
+label{font-size:14px;display:flex;align-items:center;gap:8px;cursor:pointer}
+label input{width:17px;height:17px;margin:0}
+.explain{font-size:13px;color:var(--muted)}
+.conditions{margin:17px 0 0;flex-wrap:wrap}
+.versions{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+article{padding:22px;background:#fff;--accent:var(--blue)}
+article+article{--accent:var(--teal)}
+h3{font-size:22px;margin:0;letter-spacing:-.03em;font-weight:700;color:var(--accent)}
+.build{font:normal 13px ui-monospace,monospace;color:var(--muted)}
+article strong{display:block;font-size:19px;margin:18px 0 8px}
+article p{font-size:15px;color:#3c5062}
+.trace{border-top:1px solid var(--line);padding-top:14px;margin-top:14px;display:flex;gap:10px;align-items:baseline}
+.trace b{display:block;flex:none;font-size:13px;color:var(--accent)}
+.trace span{font-size:14px;line-height:1.6}
+.graph{display:grid;grid-template-columns:1fr 1fr;gap:25px;align-items:center}
+.chart{width:100%;display:block}
+.chart text{font-family:inherit;font-size:14px;fill:var(--muted)}
+.val{font-size:31px;letter-spacing:-.04em;font-variant-numeric:tabular-nums;color:var(--blue)}
+.num{font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}
+code{font-family:ui-monospace,monospace;font-size:13px}
+#y{width:100%;height:22px;cursor:pointer;margin:12px 0 3px}
+#y:disabled{cursor:default}
+#figure.off .graph{opacity:.48}
+#figure.off #point{visibility:hidden}
+output{display:block;font-size:15px;line-height:1.65;margin:12px 0 0}
+.note{margin-top:13px;padding-top:13px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+footer{padding:18px 4px 0;color:var(--muted);font-size:13px;line-height:1.65}
+@media(max-width:800px){.choices{grid-template-columns:repeat(2,1fr)}.graph{grid-template-columns:1fr;gap:8px}.chart{max-width:470px;margin:auto}section,article{padding:18px}}
+@media(max-width:570px){main{padding-top:16px}.versions{grid-template-columns:1fr;gap:10px}.lead{font-size:15px}h1{margin-top:20px}button{padding:11px;font-size:15px;gap:7px}button svg{width:19px;height:19px}button span span{font-size:12px}section,article{padding:15px}nav{font-size:11px;letter-spacing:0}nav b{letter-spacing:.08em}.trace{margin-top:10px;padding-top:11px}.chart text{font-size:16px}}
+@media(max-width:375px){button svg{display:none}nav b:before{display:none}.build{font-size:12px}}
+</style>
+<main>
+<nav><b>Antiglass</b><span>iPhone 12 标准版 · 固件静态分析</span></nav>
+<h1>点主屏上的哪里，App 会怎么打开？</h1>
+<p class="lead">两版都能从小组件展开 App。iOS 18 还允许组件中的按钮就地完成操作。</p>
+<section>
+<h2><small>01</small>选择点按区域</h2>
+<div class="choices" role="group" aria-label="点按区域">
+<button type="button" data-kind="icon" aria-pressed="true">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 12h8m-4-4v8"/></svg>
+<span>普通图标<span>直接打开应用</span></span></button>
+<button type="button" data-kind="widget" aria-pressed="false">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="1.5" y="5" width="21" height="14" rx="4"/><path d="M6 10h7m-7 4h11"/></svg>
+<span>小组件背景<span>默认目标</span></span></button>
+<button type="button" data-kind="link" aria-pressed="false">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 4H4v16h16v-5M11 13l9-9m-7 0h7v7"/></svg>
+<span>组件内链接<span>查看指定城市</span></span></button>
+<button type="button" data-kind="button" aria-pressed="false">
+<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="m7.5 12 3.2 3.2 6-6.5"/></svg>
+<span>任务勾选区<span>完成提醒事项</span></span></button>
+</div>
+<div class="row conditions"><label><input id="origin" type="checkbox" checked>系统能定位到来源视图</label><span class="explain">取消勾选可查看找不到来源时的一条后备路径</span></div>
+</section>
+<div class="versions" aria-live="polite">
+<article>
+<div class="row"><h3>iOS 14.7.1</h3><span class="build">18G82</span></div>
+<strong id="title14"></strong><p id="route14"></p>
+<div class="trace"><b>转场来源</b><span id="zoom14"></span></div>
+</article>
+<article>
+<div class="row"><h3>iOS 18.5</h3><span class="build">22F76</span></div>
+<strong id="title18"></strong><p id="route18"></p>
+<div class="trace"><b>转场来源</b><span id="zoom18"></span></div>
+</article>
+</div>
+<section id="figure">
+<h2><small>02</small>改变来源位置，看展开参数</h2>
+<div class="graph">
+<div>
+<div class="row"><label for="y" id="position">图标中心纵坐标</label><span class="num" id="coord"></span></div>
+<input id="y" type="range" min="102" max="844" step="1" value="473" aria-describedby="model">
+<div class="row explain"><span>靠上</span><span>归一化中点</span><span>靠下</span></div>
+<div class="row" style="margin-top:16px"><span id="scope">两版的 response</span><b class="val" id="value"></b></div>
+<output id="model" for="y origin" aria-live="polite"></output>
+</div>
+<svg class="chart" viewBox="0 0 440 176" role="img" aria-label="两版普通图标展开的 response 曲线重合，中间为 0.30，两端为 0.34">
+<path d="M54 24H412M54 80H412M54 136H412" stroke="#d7dfe5" stroke-dasharray="4 3"/>
+<path d="M54 24Q233 248 412 24V136H54Z" fill="#f1f6fc"/>
+<path d="M54 24Q233 248 412 24" fill="none" stroke="#235cbc" stroke-width="4" stroke-linecap="round"/>
+<text x="4" y="29">0.34</text><text x="4" y="85">0.32</text><text x="4" y="141">0.30</text>
+<g text-anchor="middle"><text x="54" y="164">102</text><text x="233" y="164">473</text><text x="409" y="164">844 pt</text></g>
+<g id="point" transform="translate(233 136)"><circle r="13" fill="#007462" opacity=".13"/><circle r="6.5" stroke="white" stroke-width="2.5" fill="#007462"/></g>
+</svg>
+</div>
+<p class="note">以竖屏容器高 844 pt 为例，图中位置是数学采样点。两版在该路径上均使用阻尼比 1.10、重定向参数 0.016。<code>response = 0.30 + 0.04 × (2 × (y − 102) / 742 − 1)²</code>。响应参数不能当成启动耗时或录像帧数。</p>
+</section>
+<footer>这是按 SpringBoard 和 SpringBoardHome 代码整理的交互示意。假设允许图标缩放，未开启交叉淡化、应用锁和其他特殊转场。组件的动作取决于开发者配置。这里没有模拟实机动画或测量速度。</footer>
+<noscript>请启用 JavaScript 切换场景，或阅读同目录中的 iphone12-launch-14-18.md。</noscript>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const choices = [...document.querySelectorAll("[data-kind]")];
+let kind = "icon";
+const routes = {
+  icon: [
+    ["打开或恢复 App", "主屏管理器检查图标和编辑状态，带上激活设置与动作，交由图标控制器分派。"],
+    ["打开或恢复 App", "同样检查点击条件。请求还明确保存来源图标视图，并支持传递输入修饰信息。"]
+  ],
+  widget: [
+    ["打开组件所属的 App", "以没有特定链接的背景区域为例。宿主判断当前显示的组件，取所属应用的标识。"],
+    ["打开组件所属的 App", "先分辨组件自己是否处理触摸。需要启动时，宿主解析当前组件和目标应用。"]
+  ],
+  link: [
+    ["打开指定城市的天气", "中、大号组件已能通过多个 Link 指向不同页面。系统交付对应的深链。"],
+    ["打开指定城市的天气", "宿主匹配链接的目标应用，交付对应的打开请求。同一组件内的另一条链接可以通向别处。"]
+  ],
+  button: [
+    ["点任务行，进入 App", "这个版本还没有原地勾选按钮。以点击任务行的链接为对照，进入对应页面后才能完成任务。"],
+    ["勾选完成，留在主屏", "这里选择支持交互的按钮。它通过 App Intent 执行操作，组件可以更新，App 无须进入前台。"]
+  ]
+};
+function render() {
+  const found = byId("origin").checked;
+  const inline = kind === "button";
+  const icon = kind === "icon";
+  choices.forEach(el => el.setAttribute("aria-pressed", String(el.dataset.kind === kind)));
+  ["14", "18"].forEach((v,i) => {
+    const [title, route] = routes[kind][i];
+    byId("title"+v).textContent = title;
+    byId("route"+v).textContent = route;
+    let source = icon ? "从可见图标的矩形展开。" : "满足条件时，整块组件可作为缩放来源。";
+    if (!found) source = i === 0 ?
+      "可改走滑入转场的打开方向，无须源图标矩形。" :
+      "目标布局存在时，可改走独立的居中展开路径。";
+    if (inline && i === 1) source = "没有进入全屏，因此没有 App 展开动画。";
+    byId("zoom"+v).textContent = source;
+  });
+  const slider = byId("y");
+  const y = Number(slider.value);
+  const fraction = (y - 102) / 742;
+  const weight = (2*fraction - 1) ** 2;
+  byId("figure").classList.toggle("off", !found);
+  slider.disabled = !found;
+  byId("position").textContent = (icon ? "图标" : "组件") + "中心纵坐标";
+  byId("scope").textContent = inline ? "仅 iOS 14 的 response" : "两版的 response";
+  byId("coord").textContent = found ? y + " pt" : "无来源";
+  byId("value").textContent = found ? (0.30 + 0.04*weight).toFixed(4) : "—";
+  byId("point").setAttribute("transform","translate(" + (54 + 358*fraction) + " " + (136 - 112*weight) + ")");
+  byId("model").textContent = !found ? "此时不使用下方的来源位置公式。" : inline ?
+    "曲线只对应 14 的任务行链接。18 的按钮在组件内完成操作。" :
+    "两版曲线重合。当前边缘权重为 " + (100*weight).toFixed(1) + "%。" +
+    (icon ? "同一行换列会改变路线，纵向权重不变。" : "这里取组件外框中心，组件内部的点击坐标可以不同。");
+}
+choices.forEach(el => el.addEventListener("click", () => {kind = el.dataset.kind;render()}));
+byId("origin").addEventListener("change", render);
+byId("y").addEventListener("input", render);
+render();
+</script>
+</html>
