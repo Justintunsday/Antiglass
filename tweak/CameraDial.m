@@ -305,14 +305,16 @@ static void AGRequestCameraRefresh(AGFinderController *vc);
     [self beginTransitionWithDuration:AGCameraReconfigCapSeconds];
     [self setCornersFrozen:YES];
     AGCameraReserveModeSpace(finder, YES);
-    // Swipe or external mode changes immediately animate the classic dial.
-    [self syncDialToCurrentModeAnimated:YES];
+    // The pre-change callback still exposes the outgoing mode.
     [self ensureZOrder:finder];
 }
 
 - (void)didFinishGraphChange {
     AGFinderController *vc = self.controller;
     if (!vc) return;
+    if (self.host && self.dial.superview == self.host && !self.awaitingMode) {
+        [self syncDialToCurrentModeAnimated:NO];
+    }
     if ([vc _isReconfiguring]) {
         // Superseded requestID or chained deferred reconfiguration still in flight.
         if (self.host && self.dial.superview == self.host) {
@@ -342,6 +344,12 @@ static void AGRequestCameraRefresh(AGFinderController *vc);
         AGCameraStripContext(vc, finder) &&
         ([vc isShowingStandardControls] || self.transitioning || [vc _isReconfiguring]);
     if (canHoldHost) {
+        // D47 can stay in reconfiguration after a swipe. Retain geometry only,
+        // not the old selection. Respect an outstanding tap until it commits.
+        if (self.awaitingMode && self.requestedMode == [vc _currentMode]) self.awaitingMode = NO;
+        if (!self.awaitingMode) {
+            [self syncDialToCurrentModeAnimated:YES];
+        }
         CFTimeInterval now = CACurrentMediaTime();
         if ([vc _isReconfiguring]) {
             if (!self.safetyTimedOut) {
@@ -823,6 +831,10 @@ static void AGCameraWillChangeGraph(AGFinderController *vc, SEL sel, id newConfi
     AGCameraStrip *strip = objc_getAssociatedObject(vc, &dialKey);
     if (strip) [strip willBeginGraphChangeOnFinder:AGMountedViewfinder(vc)];
     originalWillChange(vc, sel, newConfig, zoomFactor, fromConfig, animated);
+    // A swipe bypasses selectMode:. Read the model after the native change.
+    if (strip.host && strip.dial.superview == strip.host && !strip.awaitingMode) {
+        [strip syncDialToCurrentModeAnimated:YES];
+    }
     AGRequestCameraRefresh(vc);
 }
 
