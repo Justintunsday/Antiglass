@@ -405,6 +405,18 @@ static void AGRefreshCameraStrip(AGFinderController *vc) {
         strip = [[AGCameraStrip alloc] initWithController:vc];
         objc_setAssociatedObject(vc, &dialKey, strip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (IOS18FeatOn(IOS18FeatDebugLog) && finder.window) {
+        static NSUInteger traces;
+        if (traces++ < 100) {
+            id graph = [vc _currentGraphConfiguration];
+            IOS18DebugLog([NSString stringWithFormat:@"CAM %@ %@ active=%ld standard=%d config=%d disabled=%d shutter=%d dial=%d hidden=%d can=%d",
+                finder.class, NSStringFromCGRect([finder externalChromeShutterButtonFrame]),
+                (long)finder.window.windowScene.activationState, [vc isShowingStandardControls],
+                [vc _isReconfiguring], [vc _isModeDisabled], [finder isShutterButtonVisible],
+                graph && [vc _shouldEnableModeDial], graph && [vc _shouldHideModeDialForGraphConfiguration:graph],
+                AGCanDisplayCameraStrip(vc, finder)]);
+        }
+    }
     if (!strip || !AGCanDisplayCameraStrip(vc, finder)) {
         [strip detach];
         return;

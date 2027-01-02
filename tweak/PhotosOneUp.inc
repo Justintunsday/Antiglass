@@ -48,8 +48,24 @@ static BOOL AGPhotosWantsToolbar(UIViewController *viewer, SEL cmd) {
     return AGPhotosOriginalToolbar(viewer, cmd) && !AGPhotosHasEmbeddedChrome(viewer);
 }
 
+static void AGTracePhotoControls(UIView *v, NSUInteger level) {
+    if (!v || v.hidden || v.alpha < .01 || level > 22) return;
+    NSString *name = NSStringFromClass(v.class);
+    if (level < 5 || [name containsString:@"Bar"] || [name containsString:@"Chrome"] ||
+        [name containsString:@"Button"] || [name containsString:@"OneUp"]) {
+        IOS18DebugLog([NSString stringWithFormat:@"PU %lu %@ %@", (unsigned long)level,
+            name, NSStringFromCGRect([v convertRect:v.bounds toView:v.window])]);
+    }
+    for (UIView *child in v.subviews) AGTracePhotoControls(child, level + 1);
+}
+
 static void AGPhotosDidAppear(UIViewController *viewer, SEL cmd, BOOL animated) {
     AGPhotosOriginalAppear(viewer, cmd, animated);
+    if (IOS18FeatOn(IOS18FeatDebugLog)) {
+        IOS18DebugLog([NSString stringWithFormat:@"PU controller %@ nav %@ embedded %d",
+            viewer.class, viewer.navigationController.class, AGPhotosHasEmbeddedChrome(viewer)]);
+        AGTracePhotoControls(viewer.viewIfLoaded.window, 0);
+    }
     // Reconcile a toolbar inherited from the library after push or cancelled pop.
     // Let UINavigationController recalculate its own safe area and bar background.
     UINavigationController *nav = viewer.navigationController;

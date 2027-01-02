@@ -38,7 +38,8 @@ static void AGInstallPhotos(void) {
     }
     AGMediaOverride(settings, @selector(enableTabs), NO);
     AGInstallOneUpChrome();
-    AGMediaOverride(settings, @selector(enableSolariumDetailsView), NO);
+    // Keep detail chrome and its view controller on the same native route.
+    // Only the library root needs the legacy navigation setting.
     IOS18DebugLog(@"Photos: selected the single-library route");
 }
 
