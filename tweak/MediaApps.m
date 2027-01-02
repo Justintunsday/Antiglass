@@ -22,6 +22,8 @@ static void AGMediaOverride(Class cls, SEL sel, BOOL value) {
     }
 }
 
+#include "PhotosOneUp.inc"
+
 static void AGInstallPhotos(void) {
     Class settings = objc_lookUpClass("PXLemonadeSettings");
     Class scene = objc_lookUpClass("PhotosWindowSceneDelegate");
@@ -35,6 +37,7 @@ static void AGInstallPhotos(void) {
         return;
     }
     AGMediaOverride(settings, @selector(enableTabs), NO);
+    AGInstallOneUpChrome();
     AGMediaOverride(settings, @selector(enableSolariumDetailsView), NO);
     IOS18DebugLog(@"Photos: selected the single-library route");
 }

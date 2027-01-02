@@ -1,6 +1,7 @@
 // A native CameraUI dial for the 23G90 phone viewfinder. Do not replace
 // CAMChromeViewController: the live shutter and capture feedback depend on it.
 #import "Common.h"
+#import <QuartzCore/QuartzCore.h>
 #import "CameraBarLayout.h"
 #import <substrate.h>
 #import <string.h>
@@ -118,6 +119,9 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
 
 @interface AGCameraStrip : NSObject
 @property(nonatomic, strong) AGDial *dial;
+@property(nonatomic) CGFloat cornerAngle;
+@property(nonatomic) CFTimeInterval flipDeadline;
+@property(nonatomic) BOOL watchingOrientation;
 @property(nonatomic, strong) UIView *backing;
 @property(nonatomic, strong) UIControl *flip;
 @property(nonatomic, strong) UIButton *thumbnail;
@@ -128,7 +132,37 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
 @end
 
 @implementation AGCameraStrip
+// The camera keeps its finder portrait while the device turns. Only rotate
+// the corner content, keeping hit targets fixed. Timing is an estimate.
+- (void)updateCornerOrientation:(NSNotification *)notification {
+    if (!self.watchingOrientation || !self.host.window) return;
+    CGFloat angle;
+    switch (UIDevice.currentDevice.orientation) {
+        case UIDeviceOrientationLandscapeLeft: angle = M_PI_2; break;
+        case UIDeviceOrientationLandscapeRight: angle = -M_PI_2; break;
+        case UIDeviceOrientationPortraitUpsideDown: angle = M_PI; break;
+        case UIDeviceOrientationPortrait: angle = 0; break;
+        default: return;
+    }
+    if (self.host.window.windowScene.interfaceOrientation != UIInterfaceOrientationPortrait) angle = 0;
+    if (angle == self.cornerAngle && notification) return;
+    self.cornerAngle = angle;
+    void (^apply)(void) = ^{
+        CGAffineTransform rotation = CGAffineTransformMakeRotation(angle);
+        self.thumbnail.transform = rotation;
+        self.flip.transform = rotation;
+    };
+    if (!notification || UIAccessibilityIsReduceMotionEnabled()) apply();
+    else [UIView animateWithDuration:0.28 delay:0
+        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+        animations:apply completion:nil];
+}
+
 - (void)removeCorners {
+    if (self.watchingOrientation) {
+        self.watchingOrientation = NO;
+        [UIDevice.currentDevice endGeneratingDeviceOrientationNotifications];
+    }
     [self.flip removeFromSuperview];
     [self.thumbnail removeFromSuperview];
     if (self.thumbnail.currentImage) [self.thumbnail setImage:nil forState:UIControlStateNormal];
@@ -179,6 +213,8 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
         name:UISceneDidActivateNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(resume:)
         name:UIApplicationDidBecomeActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateCornerOrientation:)
+        name:UIDeviceOrientationDidChangeNotification object:nil];
     return self;
 }
 
@@ -197,6 +233,7 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
 
 - (void)dealloc {
     // The native dial has a non-retaining data source.
+    if (_watchingOrientation) [UIDevice.currentDevice endGeneratingDeviceOrientationNotifications];
     [_dial setDataSource:nil];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -228,7 +265,10 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     }
     BOOL flip = sender == self.flip;
     [self detach];
-    if (flip) [vc handleFlipButtonReleased];
+    if (flip) {
+        self.flipDeadline = CACurrentMediaTime() + 1.0;
+        [vc handleFlipButtonReleased];
+    }
     else [vc handleImageWellReleased];
     [finder setNeedsLayout];
 }
@@ -263,10 +303,30 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     if (self.thumbnail.currentImage != image) [self.thumbnail setImage:image forState:UIControlStateNormal];
     CGRect thumbnail = AGCameraFrame(positions.thumbnail);
     CGRect flip = AGCameraFrame(positions.flip);
-    if (!CGRectEqualToRect(self.thumbnail.frame, thumbnail)) self.thumbnail.frame = thumbnail;
-    if (!CGRectEqualToRect(self.flip.frame, flip)) self.flip.frame = flip;
+    self.thumbnail.bounds = (CGRect){CGPointZero, thumbnail.size};
+    self.thumbnail.center = CGPointMake(CGRectGetMidX(thumbnail), CGRectGetMidY(thumbnail));
+    self.flip.bounds = (CGRect){CGPointZero, flip.size};
+    self.flip.center = CGPointMake(CGRectGetMidX(flip), CGRectGetMidY(flip));
     if (self.thumbnail.superview != finder) [finder addSubview:self.thumbnail];
     if (self.flip.superview != finder) [finder addSubview:self.flip];
+    if (!self.watchingOrientation) {
+        self.watchingOrientation = YES;
+        [UIDevice.currentDevice beginGeneratingDeviceOrientationNotifications];
+        [self updateCornerOrientation:nil];
+    }
+    if (self.flipDeadline > CACurrentMediaTime()) {
+        self.flipDeadline = 0;
+        if (!UIAccessibilityIsReduceMotionEnabled()) {
+            // Apply only once the native graph has restored both corners.
+            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            spin.additive = YES;
+            spin.fromValue = @(-M_PI);
+            spin.toValue = @0;
+            spin.duration = 0.36; // estimated
+            spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            [self.flip.layer addAnimation:spin forKey:@"AGCameraFlip"];
+        }
+    }
     return AGCameraFrame(positions.coveredRow);
 }
 
@@ -291,7 +351,7 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
         self.modes = modes;
         [self.dial reloadData];
     }
-    if (reload || [self.dial selectedMode] != selected) {
+    if (reload || (!self.dial.tracking && [self.dial selectedMode] != selected)) {
         [self.dial setSelectedMode:selected animated:attached && !UIAccessibilityIsReduceMotionEnabled()];
     }
     CGRect shutter = finder.externalChromeShutterButtonFrame;
