@@ -89,6 +89,7 @@
 @end
 
 @protocol IOS18IconTraits <NSObject>
+- (NSInteger)appearanceType;
 @optional
 - (BOOL)isDark;
 - (id)effectiveIconImageAppearance;
@@ -411,9 +412,17 @@ static void IOS18StyleAppLibraryPodView(UIView *v, CGFloat radius) {
 }
 
 // ============================================================================
-// Exact iOS 18.5 Live Clock Face (SBHClockApplicationIconImageView)
+// Approximate iOS 18.5 dial geometry, native live hands (SBHClockApplicationIconImageView)
 // ============================================================================
+// 22F76 SpringBoardHome 0x1d82c5584: 0 black, 1 white, 2 tint, 3 white.
+static BOOL AGClockStandardAppearance(id<IOS18IconTraits> traits) {
+    return ![traits respondsToSelector:@selector(appearanceType)] ||
+           (NSUInteger)[traits appearanceType] <= 1;
+}
+
 static BOOL IOS18WantsDark(id traits) {
+    if ([traits respondsToSelector:@selector(appearanceType)])
+        return [(id<IOS18IconTraits>)traits appearanceType] == 1;
     if ([traits respondsToSelector:@selector(isDark)]) return [(id<IOS18IconTraits>)traits isDark];
     if ([traits isKindOfClass:[UITraitCollection class]]) {
         return [(UITraitCollection *)traits userInterfaceStyle] == UIUserInterfaceStyleDark;
@@ -1329,47 +1338,50 @@ static UIEdgeInsets IOS18RegularPortraitInsets(UIEdgeInsets insets) {
 }
 %end
 
-// D47 uses the system clock face and hands rendered by the corrected GPU path.
+// 22F76 0x1d81a05c4 forwards to contentsImageWithOptions: (0x1d8178614).
+// Replace the dial only. Keep the original animation, time and pause machinery.
 static inline BOOL AGClassicClockEnabled(void) {
-#if defined(AG_IBOLO_D47)
-    return NO;
-#else
     return IOS18FeatOn(IOS18FeatHomeWidgetsClock);
-#endif
 }
 
-// Hook ONLY the live Clock icon subclass (zero overhead on other 80+ Home Screen icons)
+static UIImage *AGClockDial(UIImage *image, id appearance) {
+    if (!image || !AGClassicClockEnabled() || !AGClockStandardAppearance(appearance))
+        return image;
+    return IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(appearance)) ?: image;
+}
+
+static id AGClockAppearance(id<IOS18IconTraits> icon) {
+    return [icon respondsToSelector:@selector(effectiveIconImageAppearance)]
+        ? [icon effectiveIconImageAppearance] : nil;
+}
+
 %hook SBHClockApplicationIconImageView
 + (id)hoursMinutesHandColorWithImageAppearance:(id)appearance {
-    if (AGClassicClockEnabled()) {
+    if (AGClassicClockEnabled() && AGClockStandardAppearance(appearance))
         return IOS18WantsDark(appearance) ? [UIColor whiteColor] : [UIColor blackColor];
-    }
     return %orig(appearance);
 }
++ (id)secondsHandColorWithImageAppearance:(id)appearance {
+    // 22F76 0x1d82c54b0 uses orangeColor for the standard variants.
+    if (AGClassicClockEnabled() && AGClockStandardAppearance(appearance))
+        return [UIColor orangeColor];
+    return %orig(appearance);
+}
+- (id)contentsImageWithOptions:(NSUInteger)options {
+    UIImage *image = %orig(options);
+    return AGClockDial(image, AGClockAppearance((id<IOS18IconTraits>)self));
+}
 - (id)contentsImage {
-    UIImage *orig = %orig;
-    if (!AGClassicClockEnabled()) return orig;
-    CGSize sz = (orig && orig.size.width >= 16.0) ? orig.size : ((UIView *)self).bounds.size;
-    CGFloat sc = (orig && orig.scale >= 1.0) ? orig.scale : 3.0;
-    id app = [(id<IOS18IconTraits>)self respondsToSelector:@selector(effectiveIconImageAppearance)]
-        ? [(id<IOS18IconTraits>)self effectiveIconImageAppearance] : nil;
-    return IOS18ClassicClockFaceImage(sz, sc, IOS18WantsDark(app)) ?: orig;
+    UIImage *image = %orig;
+    return AGClockDial(image, AGClockAppearance((id<IOS18IconTraits>)self));
 }
 - (void)setDisplayedImage:(UIImage *)image {
-    if (AGClassicClockEnabled() && image) {
-        id app = [(id<IOS18IconTraits>)self respondsToSelector:@selector(effectiveIconImageAppearance)]
-            ? [(id<IOS18IconTraits>)self effectiveIconImageAppearance] : nil;
-        UIImage *face = IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(app));
-        if (face) { %orig(face); return; }
-    }
-    %orig(image);
+    UIImage *dial = AGClockDial(image, AGClockAppearance((id<IOS18IconTraits>)self));
+    %orig(dial);
 }
 - (void)updateImageContentsWithImage:(UIImage *)image imageAppearance:(id)appearance animated:(BOOL)animated shouldClearDisplayedLayer:(BOOL)layer {
-    if (AGClassicClockEnabled() && image) {
-        UIImage *face = IOS18ClassicClockFaceImage(image.size, image.scale, IOS18WantsDark(appearance));
-        if (face) { %orig(face, appearance, animated, YES); return; }
-    }
-    %orig(image, appearance, animated, layer);
+    UIImage *dial = AGClockDial(image, appearance);
+    %orig(dial, appearance, animated, layer);
 }
 %end
 

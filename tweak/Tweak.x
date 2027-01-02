@@ -571,6 +571,30 @@ static void IOS18TriggerCleanRespring(void) {
 // ============================================================================
 extern void IOS18InitSpotlightSearch(void);
 extern void AGInstallGlassSettings(void);
+// SBHomeGrabberView (23G90): behavior 0 forces idle hiding, 1 uses
+// explicit presence requests. Keep the Home screen's own suppression,
+// gesture recognition, keyboard ownership and automatic contrast intact.
+%group AGHomeGrabber
+%hook SBHomeGrabberView
++ (NSInteger)defaultBehavior {
+    return IOS18FeatOn(IOS18FeatGlobalCompat) ? 1 : %orig;
+}
+- (BOOL)_autohideEffectivelyEnabled {
+    return IOS18FeatOn(IOS18FeatGlobalCompat) ? NO : %orig;
+}
+%end
+%end
+
+static void AGInstallHomeGrabber(void) {
+    Class c = objc_lookUpClass("SBHomeGrabberView");
+    if (!c) return;
+    Method behavior = class_getClassMethod(c, @selector(defaultBehavior));
+    Method idle = class_getInstanceMethod(c, @selector(_autohideEffectivelyEnabled));
+    if (!behavior || !idle || method_getNumberOfArguments(behavior) != 2 ||
+        method_getNumberOfArguments(idle) != 2 || method_getTypeEncoding(behavior)[0] != 'q' ||
+        method_getTypeEncoding(idle)[0] != 'B') return;
+    %init(AGHomeGrabber);
+}
 %ctor {
     @autoreleasepool {
         if (IOS18PrefsFlagFileExists("disable")) {
@@ -691,6 +715,7 @@ extern void AGInstallGlassSettings(void);
 
         switch (kIOS18ProcKind) {
             case IOS18ProcSpringBoard: {
+                AGInstallHomeGrabber();
                 if (initialMask & IOS18FeatClassicSystemIcons) {
                     IOS18SyncClassicIconsToSandboxMirror();
                 }

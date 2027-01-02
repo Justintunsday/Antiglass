@@ -119,26 +119,40 @@ static AGFinder *AGMountedViewfinder(AGFinderController *vc) {
     return (AGFinder *)finder;
 }
 
-static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
+static BOOL AGCameraStripContext(AGFinderController *vc, AGFinder *finder) {
     if (![finder isKindOfClass:finderClass] || !finder.window ||
         finder.window.windowScene.activationState != UISceneActivationStateForegroundActive ||
         !IOS18FeatOn(IOS18FeatAppCamera) || UIAccessibilityIsVoiceOverRunning() ||
-        [vc isInCameraRollView] || [vc _isReconfiguring] || [vc _isModeDisabled] ||
+        [vc isInCameraRollView] ||
         [vc _isCapturing] || [vc isShutterButtonSpinning] ||
         UIContentSizeCategoryIsAccessibilityCategory(finder.traitCollection.preferredContentSizeCategory) ||
-        ![vc isShowingStandardControls] || [vc chromeControlPanelIsExpanded] ||
-        ![finder isShutterButtonVisible] || [finder isControlDrawerExpanded] ||
+        [vc chromeControlPanelIsExpanded] ||
+        [finder isControlDrawerExpanded] ||
         [finder isFilterScrubberVisible] || [finder isSmartStylePickerVisible] ||
         [finder isApertureSliderVisible] || [finder isIntensitySliderVisible] ||
         [finder isNightModeSliderVisible] || [finder isExposureSliderVisible] ||
         [finder isSystemOverlayVisible] || vc.presentedViewController) return NO;
     UIView<AGCameraZoom> *zoom = [finder zoomControl];
     if (zoom && (![zoom isKindOfClass:zoomClass] || [zoom isShowingZoomDial])) return NO;
+    return YES;
+}
+
+static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
+    if (!AGCameraStripContext(vc, finder) || [vc _isReconfiguring] || [vc _isModeDisabled] ||
+        ![vc isShowingStandardControls] || ![finder isShutterButtonVisible]) return NO;
     id graph = [vc _currentGraphConfiguration];
     return graph && [vc _shouldEnableModeDial] && ![vc _shouldHideModeDialForGraphConfiguration:graph];
 }
 
+static void AGRefreshCameraStrip(AGFinderController *vc);
+
 @interface AGCameraStrip : NSObject
+@property(nonatomic) CFTimeInterval holdUntil;
+@property(nonatomic) BOOL awaitingMode;
+@property(nonatomic) NSInteger requestedMode;
+@property(nonatomic) CGSize stableSize;
+@property(nonatomic) BOOL holding;
+- (void)detach;
 @property(nonatomic, strong) AGDial *dial;
 @property(nonatomic) CGFloat cornerAngle;
 @property(nonatomic) CFTimeInterval flipDeadline;
@@ -191,7 +205,45 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     [self.backing removeFromSuperview];
 }
 
+// Keep the last mounted layout while CameraUI replaces its capture graph.
+// No duplicate image, shutter or gesture targets. The deadline is a fail-safe,
+// not an animation duration. Always yield to capture and accessibility.
+- (void)setStripFrozen:(BOOL)frozen {
+    if (self.holding == frozen) return;
+    self.holding = frozen;
+    self.dial.userInteractionEnabled = !frozen;
+    self.flip.userInteractionEnabled = !frozen;
+    self.thumbnail.userInteractionEnabled = !frozen;
+}
+- (void)beginModeTransition {
+    if (self.holdUntil > 0) return;
+    CFTimeInterval deadline = CACurrentMediaTime() + 0.75;
+    self.holdUntil = deadline;
+    __weak AGCameraStrip *weakStrip = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        AGCameraStrip *strip = weakStrip;
+        if (strip.holdUntil != deadline || !strip.controller) return;
+        strip.awaitingMode = NO;
+        AGRefreshCameraStrip(strip.controller);
+    });
+}
+- (void)retainLayoutOrDetach:(AGFinder *)finder {
+    AGFinderController *vc = self.controller;
+    if (finder && self.host == finder && self.dial.superview == finder &&
+        CGSizeEqualToSize(self.stableSize, finder.bounds.size) && AGCameraStripContext(vc, finder) &&
+        (self.holdUntil > 0 || [vc _isReconfiguring] || [vc _isModeDisabled])) {
+        [self beginModeTransition];
+        if (CACurrentMediaTime() < self.holdUntil) {
+            [self setStripFrozen:YES];
+            return;
+        }
+    }
+    [self detach];
+}
 - (void)detach {
+    self.holdUntil = 0;
+    self.awaitingMode = NO;
+    [self setStripFrozen:NO];
     AGCameraReserveModeSpace(self.host, NO);
     [self removeCorners];
     [self.ring removeFromSuperview];
@@ -207,6 +259,9 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
         [finder setNeedsLayout];
         return;
     }
+    self.requestedMode = [sender selectedMode];
+    self.awaitingMode = YES;
+    [self beginModeTransition];
     [vc _handleModeDialValueChanged:sender];
 }
 
@@ -355,14 +410,19 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     AGFinderController *vc = self.controller;
     NSArray *modes = [vc modesForModeDial:self.dial];
     NSInteger selected = [vc _currentMode];
-    if (![modes isKindOfClass:NSArray.class] || modes.count < 2 || ![modes containsObject:@(selected)]) {
-        [self detach];
+    if (![modes isKindOfClass:NSArray.class] || modes.count < 2 || ![modes containsObject:@(selected)] ||
+        (self.awaitingMode && selected != self.requestedMode && CACurrentMediaTime() < self.holdUntil)) {
+        [self retainLayoutOrDetach:finder];
         return;
     }
     if (self.host != finder) {
         [self detach];
         self.host = finder;
     }
+    self.holdUntil = 0;
+    self.awaitingMode = NO;
+    self.stableSize = finder.bounds.size;
+    [self setStripFrozen:NO];
     AGCameraReserveModeSpace(finder, YES);
     BOOL reload = ![modes isEqualToArray:self.modes];
     BOOL attached = self.dial.superview == finder;
@@ -426,7 +486,7 @@ static void AGRefreshCameraStrip(AGFinderController *vc) {
         }
     }
     if (!strip || !AGCanDisplayCameraStrip(vc, finder)) {
-        [strip detach];
+        [strip retainLayoutOrDetach:finder];
         return;
     }
     CGRect s = AGShutterFrame(finder);
@@ -446,7 +506,7 @@ static void AGRefreshCameraStrip(AGFinderController *vc) {
     AGCameraLayout layout = AGCameraBarLayout(CGRectGetWidth(finder.bounds), CGRectGetHeight(finder.bounds),
         finder.safeAreaInsets.bottom, AGCameraGeometry(s), edge);
     if (!layout.dial.width) {
-        [strip detach];
+        [strip retainLayoutOrDetach:finder];
         return;
     }
     [strip update:finder layout:layout];
