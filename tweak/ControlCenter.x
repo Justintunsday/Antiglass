@@ -498,6 +498,34 @@ static NSUInteger AGCCBatchRow;
 + (id)animationWithParameters:(id)parameters delay:(double)delay animations:(void (^)(void))animations;
 @end
 
+// Fail closed for changed private contracts. A selector check alone does not
+// protect a 32-byte struct argument or a floating-point return on arm64e.
+static BOOL AGCCContract(Class cls, const char *name, char result, const char *arguments) {
+    Method method = class_getInstanceMethod(cls, sel_registerName(name));
+    if (!method || method_getNumberOfArguments(method) != strlen(arguments) + 2) return NO;
+    char type[128] = {};
+    method_getReturnType(method, type, sizeof(type));
+    if (type[0] != result) return NO;
+    for (unsigned i = 0; arguments[i]; ++i) {
+        method_getArgumentType(method, i + 2, type, sizeof(type));
+        if (arguments[i] == 'R') {
+            if (strcmp(type, "{CCUILayoutRect={CCUILayoutPoint=QQ}{CCUILayoutSize=QQ}}")) return NO;
+        } else if (arguments[i] == 'P') {
+            if (strcmp(type, @encode(CGPoint))) return NO;
+        } else if (type[0] != arguments[i]) return NO;
+    }
+    return YES;
+}
+
+static BOOL AGCCSupportsBatch(Class cls) {
+    return cls &&
+        AGCCContract(cls, "_addModuleTransformAnimationsToBatch:transitionState:previousTransitionState:moduleView:layoutRect:gestureVelocity:", 'v', "@@@@RP") &&
+        AGCCContract(cls, "_moduleTranslationAnimationParametersForTransitionState:previousTransitionState:", '@', "@@") &&
+        AGCCContract(cls, "_delayForTransitionState:layoutRect:", 'd', "@R") &&
+        AGCCContract(cls, "_addModuleScaleAnimationsToBatch:transitionState:moduleView:layoutRect:", 'v', "@@@R") &&
+        AGCCContract(object_getClass(cls), "_moduleAlphaCAAnimationParametersForTransitionState:", '@', "@");
+}
+
 %group AGCCMotion
 %hook CCUIOverlayStatusBarPresentationProvider
 - (void)_addModuleTransformAnimationsToBatch:(id)batch transitionState:(id)state previousTransitionState:(id)previous moduleView:(id)view layoutRect:(AGCCGridRect)rect gestureVelocity:(CGPoint)velocity {
@@ -555,7 +583,7 @@ static NSUInteger AGCCBatchRow;
 // CA owns scale, C2 owns translation on a separate container.
 - (void)_addModuleScaleAnimationsToBatch:(id)batch transitionState:(id)state moduleView:(id)view layoutRect:(AGCCGridRect)rect {
     %orig;
-    if (!IOS18FeatOn(IOS18FeatControlCenter) || ![view respondsToSelector:@selector(caAnimationContainerView)] ||
+    if (![NSThread isMainThread] || !IOS18FeatOn(IOS18FeatControlCenter) || ![view respondsToSelector:@selector(caAnimationContainerView)] ||
         ![state respondsToSelector:@selector(snappedPresentationProgress)] ||
         ![state respondsToSelector:@selector(type)] || ![batch respondsToSelector:@selector(addAnimation:)]) return;
     UIView *container = [(id<AGCCBatchAPI>)view caAnimationContainerView];
@@ -571,6 +599,7 @@ static NSUInteger AGCCBatchRow;
     [p setDamping:opening ? 36.9337 : 20.5739];
     double delay = [(id<AGCCBatchAPI>)self _delayForTransitionState:state layoutRect:rect];
     double snap = [(id<AGCCBatchAPI>)state snappedPresentationProgress];
+    if (!isfinite(snap) || snap < 0 || snap > 1 || !isfinite(delay) || delay < 0) return;
     CGFloat scale = UIAccessibilityIsReduceMotionEnabled() ? 1.0 : snap + (1.0 - snap) * 0.8;
     id animation = [factory animationWithParameters:p delay:delay animations:^{
         container.transform = CGAffineTransformMakeScale(scale, scale);
@@ -597,7 +626,7 @@ static NSUInteger AGCCBatchRow;
 %end
 
 void IOS18InitControlCenter(void) {
-    if (NSClassFromString(@"CCUIOverlayStatusBarPresentationProvider")) {
+    if (AGCCSupportsBatch(NSClassFromString(@"CCUIOverlayStatusBarPresentationProvider"))) {
         %init(AGCCMotion);
     }
     %init(ControlCenterClassic);

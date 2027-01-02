@@ -42,6 +42,7 @@
 @end
 
 @protocol AGCameraController
+- (UIView *)_fullscreenViewfinder;
 - (BOOL)isShowingStandardControls;
 - (BOOL)isInCameraRollView;
 - (BOOL)_isReconfiguring;
@@ -98,6 +99,20 @@ static CGRect AGCameraFrame(AGCameraRect r) {
 }
 
 // Also check at touch-up. Recording or a drawer can start during a tap.
+static BOOL canResolveNestedFinder;
+
+// 23G90 CameraUI 0x1a50ffd68 asks the controller for its current finder.
+// During chrome reparenting the loaded root can be a container.
+static AGFinder *AGMountedViewfinder(AGFinderController *vc) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root) return nil;
+    if ([root isKindOfClass:finderClass]) return (AGFinder *)root;
+    if (!canResolveNestedFinder) return nil;
+    UIView *finder = [vc _fullscreenViewfinder];
+    if (![finder isKindOfClass:finderClass] || ![finder isDescendantOfView:root]) return nil;
+    return (AGFinder *)finder;
+}
+
 static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     if (![finder isKindOfClass:finderClass] || !finder.window ||
         finder.window.windowScene.activationState != UISceneActivationStateForegroundActive ||
@@ -179,7 +194,7 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
 
 - (void)selectMode:(AGDial *)sender {
     AGFinderController *vc = self.controller;
-    AGFinder *finder = (AGFinder *)vc.viewIfLoaded;
+    AGFinder *finder = AGMountedViewfinder(vc);
     if (sender.superview != finder || !AGCanDisplayCameraStrip(vc, finder) ||
         ![[vc modesForModeDial:sender] containsObject:@([sender selectedMode])]) {
         [self detach];
@@ -383,7 +398,7 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
 
 static void AGRefreshCameraStrip(AGFinderController *vc) {
     AGCameraStrip *strip = objc_getAssociatedObject(vc, &dialKey);
-    AGFinder *finder = (AGFinder *)vc.viewIfLoaded;
+    AGFinder *finder = AGMountedViewfinder(vc);
     // First layout can precede scene activation. Subscribe now so the camera
     // does not have to change mode or rotate for the first refresh to happen.
     if (!strip && [finder isKindOfClass:finderClass]) {
@@ -500,6 +515,7 @@ void IOS18InstallCameraDial(void) {
     flipClass = (Class<AGFlipButtonFactory>)objc_lookUpClass("CAMFlipButton");
     if (![vc isSubclassOfClass:UIViewController.class] || ![finderClass isSubclassOfClass:UIView.class] ||
         ![dialClass isSubclassOfClass:UIControl.class]) return;
+    canResolveNestedFinder = AGCameraMethod(vc, @selector(_fullscreenViewfinder), "@");
     Method shutter = class_getInstanceMethod(finderClass, @selector(externalChromeShutterButtonFrame));
     char rectType[128] = {};
     if (!shutter || method_getNumberOfArguments(shutter) != 2) return;
