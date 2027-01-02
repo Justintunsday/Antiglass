@@ -398,6 +398,8 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     } else {
         [self removeCorners];
     }
+    // CAMModeDial can clear clipping when rebuilding its labels.
+    self.dial.clipsToBounds = YES;
     if (!attached) [finder addSubview:self.dial];
 }
 @end
@@ -434,6 +436,12 @@ static void AGRefreshCameraStrip(AGFinderController *vc) {
     CGFloat edge = 0;
     if (AGCameraVisibleWithin(platter, finder) && !CGRectIsEmpty(platter.bounds)) {
         edge = CGRectGetMaxY([platter convertRect:platter.bounds toView:finder]);
+    }
+    // The platter fades out while swapping lenses. Its model geometry
+    // remains valid while opacity animates. Do not jump to the lower row.
+    if (edge == 0 && platter && [platter isDescendantOfView:finder] && !CGRectIsEmpty(platter.bounds)) {
+        CGFloat modelEdge = CGRectGetMaxY([platter convertRect:platter.bounds toView:finder]);
+        if (modelEdge > 0 && modelEdge <= CGRectGetMinY(s)-48) edge = modelEdge;
     }
     AGCameraLayout layout = AGCameraBarLayout(CGRectGetWidth(finder.bounds), CGRectGetHeight(finder.bounds),
         finder.safeAreaInsets.bottom, AGCameraGeometry(s), edge);

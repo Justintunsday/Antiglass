@@ -79,6 +79,43 @@ static BOOL AGPhotosWantsToolbar(UIViewController *viewer, SEL cmd) {
     return AGPhotosOriginalToolbar(viewer, cmd) && !AGPhotosHasEmbeddedChrome(viewer);
 }
 
+// 23G90's Swift overlay can place the menu at y=11 inside the status
+// area. Move only that overlay, keeping its bottom edge and the photo fixed.
+static void (*AGPhotosOriginalLayout)(UIViewController *,SEL);
+static void AGPhotosFitOverlay(UIViewController *viewer) {
+    UIView *root = viewer.viewIfLoaded;
+    UIWindow *window = root.window;
+    if (!window || ![NSThread isMainThread]) return;
+    Class overlay = objc_lookUpClass("_TtCC15PhotosUIPrivate25OneUpChromeViewController10ChromeView");
+    if (!overlay) return;
+    for (UIView *view in root.subviews) {
+        if (![view isKindOfClass:overlay] || !CGAffineTransformIsIdentity(view.transform)) continue;
+        CGRect frame = view.frame;
+        if (fabs(CGRectGetMaxY(frame)-CGRectGetMaxY(root.bounds)) > 1 ||
+            fabs(frame.size.width-root.bounds.size.width) > 1) continue;
+        CGFloat top = [root convertPoint:CGPointMake(0,window.safeAreaInsets.top) fromView:window].y;
+        top = MAX(CGRectGetMinY(root.bounds),top);
+        if (top > 100 || fabs(frame.origin.y-top) < .5) continue;
+        if (frame.origin.y == 0 && top > 0) {
+            // Do not add an inset if SwiftUI already respected the safe area.
+            BOOL overlaps = NO;
+            for (UIView *host in view.subviews) for (UIView *button in host.subviews) {
+                if (![NSStringFromClass(button.class) containsString:@"UIKitButtonHost"]) continue;
+                CGRect b = [button convertRect:button.bounds toView:root];
+                if (CGRectGetMinY(b) < top && CGRectGetMaxY(b)>0) overlaps = YES;
+            }
+            if (!overlaps) continue;
+        }
+        frame.size.height = CGRectGetMaxY(frame)-top;
+        frame.origin.y = top;
+        view.frame = frame;
+    }
+}
+static void AGPhotosLayout(UIViewController *viewer, SEL cmd) {
+    AGPhotosOriginalLayout(viewer,cmd);
+    AGPhotosFitOverlay(viewer);
+}
+
 static void AGTracePhotoControls(UIView *v, NSUInteger level) {
     if (!v || v.hidden || v.alpha < .01 || level > 22) return;
     NSString *name = NSStringFromClass(v.class);
@@ -92,6 +129,7 @@ static void AGTracePhotoControls(UIView *v, NSUInteger level) {
 
 static void AGPhotosDidAppear(UIViewController *viewer, SEL cmd, BOOL animated) {
     AGPhotosOriginalAppear(viewer, cmd, animated);
+    AGPhotosFitOverlay(viewer);
     if (IOS18FeatOn(IOS18FeatDebugLog)) {
         IOS18DebugLog([NSString stringWithFormat:@"PU controller %@ nav %@ embedded %d",
             viewer.class, viewer.navigationController.class, AGPhotosHasEmbeddedChrome(viewer)]);
@@ -121,6 +159,7 @@ static void AGInstallOneUpChrome(void) {
     SEL nav = NSSelectorFromString(@"pu_wantsNavigationBarVisible");
     if (AGMediaBoolGetter(viewer, nav))
         MSHookMessageEx(viewer, nav, (IMP)AGPhotosWantsNavigation, (IMP *)&AGPhotosOriginalNavigation);
+    MSHookMessageEx(viewer, @selector(viewDidLayoutSubviews), (IMP)AGPhotosLayout, (IMP *)&AGPhotosOriginalLayout);
     MSHookMessageEx(viewer, @selector(viewDidDisappear:), (IMP)AGPhotosDidDisappear, (IMP *)&AGPhotosOriginalDisappear);
     MSHookMessageEx(viewer, wants, (IMP)AGPhotosWantsToolbar, (IMP *)&AGPhotosOriginalToolbar);
     MSHookMessageEx(viewer, @selector(viewDidAppear:), (IMP)AGPhotosDidAppear, (IMP *)&AGPhotosOriginalAppear);
