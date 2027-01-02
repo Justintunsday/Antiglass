@@ -317,10 +317,12 @@ static inline BOOL IOS18UseCompatibilityKey(void) {
     return (mask & IOS18FeatGlobalCompat) && (!kIsSpotlightProcess || (mask & IOS18FeatHomeSearchLibrary));
 }
 
+// Resolve before interposing. CoreFoundation reads its dictionary while holding the main-bundle lock.
+static CFBundleRef AGCompatibilityMainBundle;
 static CFTypeRef (*orig_CFBundleGetValueForInfoDictionaryKey)(CFBundleRef bundle, CFStringRef key);
 static CFTypeRef hook_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, CFStringRef key) {
     if (IOS18UseCompatibilityKey() && bundle && key &&
-        bundle == CFBundleGetMainBundle() &&
+        bundle == AGCompatibilityMainBundle &&
         CFEqual(key, CFSTR("UIDesignRequiresCompatibility"))) {
         return kCFBooleanTrue;
     }
@@ -330,7 +332,7 @@ static CFTypeRef hook_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, C
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef bundle);
 static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
     CFDictionaryRef orig = orig_CFBundleGetInfoDictionary(bundle);
-    if (IOS18UseCompatibilityKey() && bundle && orig && bundle == CFBundleGetMainBundle()) {
+    if (IOS18UseCompatibilityKey() && bundle && orig && bundle == AGCompatibilityMainBundle) {
         if (CFDictionaryGetValue(orig, CFSTR("UIDesignRequiresCompatibility")) != kCFBooleanTrue) {
             static CFDictionaryRef sPatchedCFDict = NULL;
             static dispatch_once_t once;
@@ -671,6 +673,7 @@ extern void AGInstallGlassSettings(void);
         }
 
         if (!kSkipCompatDesign && (initialMask & IOS18FeatGlobalCompat)) {
+            AGCompatibilityMainBundle = CFBundleGetMainBundle();
             MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey,
                            (void *)hook_CFBundleGetValueForInfoDictionaryKey,
                            (void **)&orig_CFBundleGetValueForInfoDictionaryKey);
