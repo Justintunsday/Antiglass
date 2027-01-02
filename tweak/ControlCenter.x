@@ -550,7 +550,20 @@ typedef void (^AGCCAnimationBody)(void);
     return %orig(parameters, scoped);
 }
 %end
+// The 26 page scroller also contributes velocity deformation independently
+// of invocation. Keep page snapping and touch tracking, drop only that second
+// displacement: 22F76 already accounts for row separation in the spring.
+%hook CCUIFluidPagingSettings
+- (double)maxVelocityModuleSpreadDistance { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleMagnitudeForPages { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleScalarMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleScalarMagnitudeForPages { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+%end
 %hook CCUIInvokeSettings
+- (double)maxOverscrollRubberbandModuleSpreadDistance { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleScalarMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleScalarMagnitudeForPages { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
 - (double)maxOverscrollStretchScaleMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
 - (double)maxVelocityStretchScaleMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
 - (double)maxOverscrollStretchScaleMagnitudeForPages { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
@@ -689,7 +702,16 @@ typedef void (^AGCCAnimationBody)(void);
 void IOS18InitControlCenter(void) {
     Class provider = NSClassFromString(@"CCUIOverlayStatusBarPresentationProvider");
     Class settings = NSClassFromString(@"CCUIInvokeSettings");
+    Class paging = NSClassFromString(@"CCUIFluidPagingSettings");
     BOOL supported = AGCCSupportsBatch(provider) &&
+        AGCCContract(paging,"maxVelocityModuleSpreadDistance",'d',"") &&
+        AGCCContract(paging,"maxVelocityStretchScaleMagnitudeForModules",'d',"") &&
+        AGCCContract(paging,"maxVelocityStretchScaleMagnitudeForPages",'d',"") &&
+        AGCCContract(paging,"maxVelocityStretchScaleScalarMagnitudeForModules",'d',"") &&
+        AGCCContract(paging,"maxVelocityStretchScaleScalarMagnitudeForPages",'d',"") &&
+        AGCCContract(settings,"maxOverscrollRubberbandModuleSpreadDistance",'d',"") &&
+        AGCCContract(settings,"maxVelocityStretchScaleScalarMagnitudeForModules",'d',"") &&
+        AGCCContract(settings,"maxVelocityStretchScaleScalarMagnitudeForPages",'d',"") &&
         AGCCContract(provider,"_moduleViewRubberBandingHeight",'d',"") &&
         AGCCContract(provider,"_moduleViewStretchPercentageForTransitionState:",'d',"@") &&
         AGCCContract(object_getClass(NSClassFromString(@"CCUIAnimation")),"animationWithParameters:animations:",'@',"@@") &&
