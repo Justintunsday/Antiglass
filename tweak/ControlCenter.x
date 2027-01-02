@@ -530,8 +530,48 @@ static BOOL AGCCSupportsBatch(Class cls) {
         AGCCContract(object_getClass(cls), "_moduleAlphaCAAnimationParametersForTransitionState:", '@', "@");
 }
 
+// 23G90 adds anisotropic page and module stretch on top of translation.
+// 22F76 0x1d7d269ec instead varies the rubber band distance by grid row.
+// Capture the row when the batch is built, restore it when its block runs.
+static NSInteger AGCCExecutingRow = -1;
+typedef void (^AGCCAnimationBody)(void);
 %group AGCCMotion
+%hook CCUIAnimation
++ (id)animationWithParameters:(id)parameters animations:(AGCCAnimationBody)body {
+    if (![NSThread isMainThread] || !AGCCBatchOwner || !body || AGCCBatchRow > 64) return %orig;
+    NSInteger row = AGCCBatchRow;
+    AGCCAnimationBody scoped = ^{
+        if (![NSThread isMainThread]) { body(); return; }
+        NSInteger saved = AGCCExecutingRow;
+        AGCCExecutingRow = row;
+        @try { body(); } @finally { AGCCExecutingRow = saved; }
+    };
+    return %orig(parameters, scoped);
+}
+%end
+%hook CCUIInvokeSettings
+- (double)maxOverscrollStretchScaleMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleMagnitudeForModules { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxOverscrollStretchScaleMagnitudeForPages { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+- (double)maxVelocityStretchScaleMagnitudeForPages { return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig; }
+%end
 %hook CCUIOverlayStatusBarPresentationProvider
+- (double)_moduleViewRubberBandingHeight {
+    double native = %orig;
+    if (![NSThread isMainThread] || AGCCExecutingRow < 0 || !IOS18FeatOn(IOS18FeatControlCenter) ||
+        UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return native;
+    static BOOL logged;
+    if (!logged && IOS18FeatOn(IOS18FeatDebugLog)) {
+        logged = YES;
+        IOS18DebugLog([NSString stringWithFormat:@"CC row callback %ld native height %.2f",(long)AGCCExecutingRow,native]);
+    }
+    if (UIInterfaceOrientationIsLandscape(UIApplication.sharedApplication.statusBarOrientation)) return 24.0;
+    return 184.0 * (1.0 + (UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.25 * AGCCExecutingRow));
+}
+- (double)_moduleViewStretchPercentageForTransitionState:(id)state {
+    return IOS18FeatOn(IOS18FeatControlCenter) ? 0 : %orig;
+}
+
 - (void)_addModuleTransformAnimationsToBatch:(id)batch transitionState:(id)state previousTransitionState:(id)previous moduleView:(id)view layoutRect:(AGCCGridRect)rect gestureVelocity:(CGPoint)velocity {
     if (![NSThread isMainThread] || !IOS18FeatOn(IOS18FeatControlCenter)) {
         %orig;
@@ -568,6 +608,12 @@ static BOOL AGCCSupportsBatch(Class cls) {
     // 0x1d7d250c0. Ignore off-grid sentinel values and nonphysical tension.
     double row = reduced ? 0 : AGCCBatchRow;
     if (row * 10 >= tension) return native;
+    static BOOL seen[3];
+    int phase = tracking ? 0 : closing ? 2 : 1;
+    if (!seen[phase] && IOS18FeatOn(IOS18FeatDebugLog)) {
+        seen[phase] = YES;
+        IOS18DebugLog([NSString stringWithFormat:@"CC translation phase %d tension %.2f friction %.2f",phase,tension,friction]);
+    }
     [p setTension:tension - 10 * row];
     [p setFriction:friction + 3 * row];
     return p;
@@ -587,6 +633,12 @@ static BOOL AGCCSupportsBatch(Class cls) {
 // CA owns scale, C2 owns translation on a separate container.
 - (void)_addModuleScaleAnimationsToBatch:(id)batch transitionState:(id)state moduleView:(id)view layoutRect:(AGCCGridRect)rect {
     %orig;
+    static BOOL traced;
+    if (!traced && IOS18FeatOn(IOS18FeatDebugLog)) {
+        traced = YES;
+        IOS18DebugLog([NSString stringWithFormat:@"CC module %@ CA %d C2 %d",[view class],
+            [view respondsToSelector:@selector(caAnimationContainerView)], [view respondsToSelector:@selector(c2AnimationContainerView)]]);
+    }
     if (![NSThread isMainThread] || !IOS18FeatOn(IOS18FeatControlCenter) || ![view respondsToSelector:@selector(caAnimationContainerView)] ||
         ![state respondsToSelector:@selector(snappedPresentationProgress)] ||
         ![state respondsToSelector:@selector(type)] || ![batch respondsToSelector:@selector(addAnimation:)]) return;
@@ -630,7 +682,18 @@ static BOOL AGCCSupportsBatch(Class cls) {
 %end
 
 void IOS18InitControlCenter(void) {
-    if (AGCCSupportsBatch(NSClassFromString(@"CCUIOverlayStatusBarPresentationProvider"))) {
+    Class provider = NSClassFromString(@"CCUIOverlayStatusBarPresentationProvider");
+    Class settings = NSClassFromString(@"CCUIInvokeSettings");
+    BOOL supported = AGCCSupportsBatch(provider) &&
+        AGCCContract(provider,"_moduleViewRubberBandingHeight",'d',"") &&
+        AGCCContract(provider,"_moduleViewStretchPercentageForTransitionState:",'d',"@") &&
+        AGCCContract(object_getClass(NSClassFromString(@"CCUIAnimation")),"animationWithParameters:animations:",'@',"@@") &&
+        AGCCContract(settings,"maxOverscrollStretchScaleMagnitudeForModules",'d',"") &&
+        AGCCContract(settings,"maxVelocityStretchScaleMagnitudeForModules",'d',"") &&
+        AGCCContract(settings,"maxOverscrollStretchScaleMagnitudeForPages",'d',"") &&
+        AGCCContract(settings,"maxVelocityStretchScaleMagnitudeForPages",'d',"");
+    IOS18DebugLog(supported ? @"CC motion ABI matched" : @"CC motion ABI unavailable");
+    if (supported) {
         %init(AGCCMotion);
     }
     %init(ControlCenterClassic);
