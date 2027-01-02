@@ -5,6 +5,7 @@
 
 #import "Common.h"
 #import <dlfcn.h>
+#import <float.h>
 #import <string.h>
 #import <substrate.h>
 
@@ -27,6 +28,7 @@
 
 @interface CCUIContinuousSliderView : UIControl
 - (CGFloat)continuousSliderCornerRadius;
+- (void)applyContinuousSliderCornerRadius:(CGFloat)radius;
 - (UIView *)elasticContentView;
 - (void)applyInoperativeAppearance:(BOOL)value;
 @end
@@ -175,6 +177,15 @@ static CGFloat AGSliderTrackRadius(UIView *track, CGFloat radius) {
         UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return radius;
     return MIN(radius, b.width * 0.35);
 }
+static void AGSyncSliderMaterial(UIView *track, CGFloat radius) {
+    UIView *material = objc_getAssociatedObject(track, &ccMaterialKey);
+    if (!material || CGRectIsEmpty(track.bounds)) return;
+    if (!CGRectEqualToRect(material.frame, track.bounds)) material.frame = track.bounds;
+    if (material.layer.cornerCurve != kCACornerCurveContinuous) material.layer.cornerCurve = kCACornerCurveContinuous;
+    if (fabs(material.layer.cornerRadius - radius) >= 0.01) material.layer.cornerRadius = radius;
+    if (!material.clipsToBounds) material.clipsToBounds = YES;
+}
+
 static void IOS18SyncCCFooter(UIView *button) {
     UIView *material = objc_getAssociatedObject(button, &ccFooterKey);
     if (!material) return;
@@ -307,24 +318,25 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
     %orig(radius);
     if (!IOS18FeatOn(IOS18FeatControlCenter)) return;
     UIView *track = [self elasticContentView];
-    UIView *material = objc_getAssociatedObject(track, &ccMaterialKey);
-    if (!material) return;
-    if (material.layer.cornerCurve != kCACornerCurveContinuous) material.layer.cornerCurve = kCACornerCurveContinuous;
-    if (fabs(material.layer.cornerRadius - radius) >= 0.01) material.layer.cornerRadius = radius;
-    if (!material.clipsToBounds) material.clipsToBounds = YES;
+    AGSyncSliderMaterial(track, radius);
 }
 - (void)layoutSubviews {
     %orig;
     if (!IOS18FeatOn(IOS18FeatControlCenter)) return;
     UIView *track = [self elasticContentView];
-    UIView *material = objc_getAssociatedObject(track, &ccMaterialKey);
-    if (!material) return;
-    if (!CGRectEqualToRect(material.frame, track.bounds)) material.frame = track.bounds;
-    if (material.layer.cornerCurve != kCACornerCurveContinuous) material.layer.cornerCurve = kCACornerCurveContinuous;
-    CGFloat r = MIN(AGSliderTrackRadius(track, [self continuousSliderCornerRadius]),
-                    MIN(track.bounds.size.width, track.bounds.size.height) * 0.5);
-    if (fabs(material.layer.cornerRadius - r) >= 0.01) material.layer.cornerRadius = r;
-    if (!material.clipsToBounds) material.clipsToBounds = YES;
+    CGSize size = track.bounds.size;
+    if (!(size.width > 0 && size.height > 0)) return;
+    CGFloat r = AGSliderTrackRadius(track, [self continuousSliderCornerRadius]);
+    // 23G90 0x1d473be54 clamps the stored radius before applying it.
+    // During collapse the track can resize after that call. Repair only
+    // oversize masks, leaving smaller in-flight radii under UIKit control.
+    r = MIN(r, MIN(size.width, size.height) * 0.5);
+    if (r > 0 && size.height > size.width && track.layer.cornerRadius > r + 0.01 &&
+        UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        [self applyContinuousSliderCornerRadius:r];
+    } else {
+        AGSyncSliderMaterial(track, r);
+    }
 }
 - (void)didMoveToWindow {
     %orig;
@@ -471,7 +483,6 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
 
 %end // ControlCenterClassic
 
-#import <float.h>
 
 // 23G90 ControlCenterUI type encoding {CCUILayoutRect={CCUILayoutPoint=QQ}{CCUILayoutSize=QQ}}.
 typedef struct { NSUInteger column, row, width, height; } AGCCGridRect;
@@ -643,7 +654,10 @@ typedef void (^AGCCAnimationBody)(void);
     // 23G90. Preserve native suppression and adjust only the changed branch.
     if (delay <= 0 || !IOS18FeatOn(IOS18FeatControlCenter) ||
         ![state respondsToSelector:@selector(type)] || [(id<AGCCMotionState>)state type] == 2) return delay;
-    return delay == 0.025 * rect.row ? 0.016 * rect.row : delay;
+    if (rect.row == 0 || rect.row > 64) return delay;
+    double expected = 0.025 * rect.row;
+    // Match a native delay rounded to float, while preserving other schedules.
+    return fabs(delay - expected) <= FLT_EPSILON * expected ? 0.016 * rect.row : delay;
 }
 
 // 23G90 0x223e4c75c is a bare RET, but the batch still enumerates
