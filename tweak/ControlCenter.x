@@ -160,18 +160,21 @@ static BOOL IOS18DisplaySlider(UIResponder *slider) {
 static CGFloat (*originalCCExpandedRadius)(void);
 static CGFloat IOS18SliderRadius(void) {
     CGFloat radius = originalCCExpandedRadius();
-    if (!IOS18FeatOn(IOS18FeatControlCenter) || radius < 60.0 ||
+    if (!IOS18FeatOn(IOS18FeatControlCenter) ||
         UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return radius;
-    CGSize size = UIScreen.mainScreen.bounds.size;
-    CGFloat width = MIN(size.width, size.height);
-    if (width >= 428.0) return 46.0;
-    if (width >= 414.0) return UIScreen.mainScreen.scale >= 3.0 ? 45.0 : 42.0;
-    if (width >= 393.0) return 40.0;
-    if (width >= 390.0) return 42.0;
-    if (width >= 375.0) return UIScreen.mainScreen.scale >= 3.0 ? 41.0 : 38.0;
-    return 34.0;
+    // Expanded: 23G90 0x1d47416fc multiplies track width by .5;
+    // 22F76 0x1d85a6c5c uses .35. Retain the live device metric.
+    return radius * (0.35 / 0.5);
 }
 
+// 22F76 0x1d85a6858: a one-cell-wide, multi-row module uses
+// .35 of the cell width. Keep smaller intermediate animation radii.
+static CGFloat AGSliderTrackRadius(UIView *track, CGFloat radius) {
+    CGSize b = track.bounds.size;
+    if (b.width <= 0 || b.height <= b.width ||
+        UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return radius;
+    return MIN(radius, b.width * 0.35);
+}
 static void IOS18SyncCCFooter(UIView *button) {
     UIView *material = objc_getAssociatedObject(button, &ccFooterKey);
     if (!material) return;
@@ -300,7 +303,8 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
 
 %hook CCUIContinuousSliderView
 - (void)applyContinuousSliderCornerRadius:(CGFloat)radius {
-    %orig;
+    if (IOS18FeatOn(IOS18FeatControlCenter)) radius = AGSliderTrackRadius([self elasticContentView], radius);
+    %orig(radius);
     if (!IOS18FeatOn(IOS18FeatControlCenter)) return;
     UIView *track = [self elasticContentView];
     UIView *material = objc_getAssociatedObject(track, &ccMaterialKey);
@@ -317,7 +321,7 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
     if (!material) return;
     if (!CGRectEqualToRect(material.frame, track.bounds)) material.frame = track.bounds;
     if (material.layer.cornerCurve != kCACornerCurveContinuous) material.layer.cornerCurve = kCACornerCurveContinuous;
-    CGFloat r = MIN([self continuousSliderCornerRadius],
+    CGFloat r = MIN(AGSliderTrackRadius(track, [self continuousSliderCornerRadius]),
                     MIN(track.bounds.size.width, track.bounds.size.height) * 0.5);
     if (fabs(material.layer.cornerRadius - r) >= 0.01) material.layer.cornerRadius = r;
     if (!material.clipsToBounds) material.clipsToBounds = YES;
