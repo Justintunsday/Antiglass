@@ -571,29 +571,182 @@ static void IOS18TriggerCleanRespring(void) {
 // ============================================================================
 extern void IOS18InitSpotlightSearch(void);
 extern void AGInstallGlassSettings(void);
-// SBHomeGrabberView (23G90): behavior 0 forces idle hiding, 1 uses
-// explicit presence requests. Keep the Home screen's own suppression,
-// gesture recognition, keyboard ownership and automatic contrast intact.
-%group AGHomeGrabber
+// SBHomeGrabberView (23G90): behavior 0 forces idle auto-hide via animation
+// completion blocks and bypasses _autohideEffectivelyEnabled; behavior 1
+// restores iOS 18.5 (22F76) app-requested presence semantics while keeping
+// Home screen suppression, luma dodge, rotation, gestures, and keyboard
+// ownership intact.
+@protocol AGHomeGrabberViewPrivateProto <NSObject>
+- (BOOL)_autohideEffectivelyEnabled;
+- (void)_updateIdleTouchAwarenessClient;
+@end
+
+@protocol AGHomeGrabberAnimSettingsProto <NSObject>
+- (void)setDuration:(double)duration;
+@end
+
+@protocol AGHomeGrabberSettingsProto <NSObject>
+- (void)setAutoHideTime:(double)time;
+- (void)setAutoHideTimeOnAppRequest:(double)time;
+- (id<AGHomeGrabberAnimSettingsProto>)hideAnimationSettings;
+- (id<AGHomeGrabberAnimSettingsProto>)unhideAnimationSettings;
+- (id<AGHomeGrabberAnimSettingsProto>)lumaResponseAnimationSettings;
+@end
+
+static BOOL AGHomeGrabberMethodOK(Method m, unsigned int nargs, char retType, char arg2Type) {
+    if (!m || method_getNumberOfArguments(m) != nargs) return NO;
+    char buf[16] = {0};
+    method_getReturnType(m, buf, sizeof(buf));
+    if (buf[0] != retType) return NO;
+    if (nargs >= 3 && arg2Type != '\0') {
+        buf[0] = '\0';
+        method_getArgumentType(m, 2, buf, sizeof(buf));
+        if (buf[0] != arg2Type) return NO;
+    }
+    return YES;
+}
+
+%group AGHomeGrabberCore
 %hook SBHomeGrabberView
 + (NSInteger)defaultBehavior {
     return IOS18FeatOn(IOS18FeatGlobalCompat) ? 1 : %orig;
 }
+- (void)setBehavior:(NSInteger)behavior {
+    %orig(IOS18FeatOn(IOS18FeatGlobalCompat) ? 1 : behavior);
+}
+%end
+%end
+
+// The view can receive new auto-hide requests after the switcher changes
+// behavior. Suppress only the idle path. The separate hidden-reasons API
+// still owns Home, transitions, and system overlays.
+%group AGHomeGrabberIdle
+%hook SBHomeGrabberView
 - (BOOL)_autohideEffectivelyEnabled {
+    return IOS18FeatOn(IOS18FeatGlobalCompat) ? NO : %orig;
+}
+- (BOOL)wantsAutoHideAlwaysEnabled {
     return IOS18FeatOn(IOS18FeatGlobalCompat) ? NO : %orig;
 }
 %end
 %end
 
+%group AGHomeGrabberPresence
+%hook SBAffordancePresenceController
+- (void)setAutoHideAffordance:(BOOL)enabled {
+    %orig(IOS18FeatOn(IOS18FeatGlobalCompat) ? NO : enabled);
+}
+%end
+%end
+
+%group AGHomeGrabberSwitcher
+%hook SBFluidSwitcherViewController
+- (NSInteger)_homeGrabberViewBehaviorForAppLayout:(id)appLayout {
+    return IOS18FeatOn(IOS18FeatGlobalCompat) ? 1 : %orig;
+}
+%end
+%end
+
+%group AGHomeGrabberPointer
+%hook SBHomeGrabberView
+- (void)pointerWillExitRegion {
+    if (IOS18FeatOn(IOS18FeatGlobalCompat)) {
+        id<AGHomeGrabberViewPrivateProto> grabber = (id<AGHomeGrabberViewPrivateProto>)self;
+        if ([grabber _autohideEffectivelyEnabled]) {
+            %orig;
+        } else {
+            [grabber _updateIdleTouchAwarenessClient];
+        }
+        return;
+    }
+    %orig;
+}
+%end
+%end
+
+%group AGHomeGrabberInteraction
+%hook SBHomeAffordanceInteractionManager
++ (BOOL)_wantsModernRevealGestureRecognizerBehaviors {
+    return IOS18FeatOn(IOS18FeatGlobalCompat) ? NO : %orig;
+}
+%end
+%end
+
+%group AGHomeGrabberSettings
+%hook SBFHomeGrabberSettings
+- (void)setDefaultValues {
+    %orig;
+    if (!IOS18FeatOn(IOS18FeatGlobalCompat)) return;
+    id<AGHomeGrabberSettingsProto> s = (id<AGHomeGrabberSettingsProto>)self;
+    [s setAutoHideTime:2.0];
+    [s setAutoHideTimeOnAppRequest:1.5];
+    id<AGHomeGrabberAnimSettingsProto> hideAnim = [s hideAnimationSettings];
+    id<AGHomeGrabberAnimSettingsProto> unhideAnim = [s unhideAnimationSettings];
+    id<AGHomeGrabberAnimSettingsProto> lumaAnim = [s lumaResponseAnimationSettings];
+    if ([hideAnim respondsToSelector:@selector(setDuration:)]) [hideAnim setDuration:0.6];
+    if ([unhideAnim respondsToSelector:@selector(setDuration:)]) [unhideAnim setDuration:0.25];
+    if ([lumaAnim respondsToSelector:@selector(setDuration:)]) [lumaAnim setDuration:3.0];
+}
+%end
+%end
+
 static void AGInstallHomeGrabber(void) {
-    Class c = objc_lookUpClass("SBHomeGrabberView");
-    if (!c) return;
-    Method behavior = class_getClassMethod(c, @selector(defaultBehavior));
-    Method idle = class_getInstanceMethod(c, @selector(_autohideEffectivelyEnabled));
-    if (!behavior || !idle || method_getNumberOfArguments(behavior) != 2 ||
-        method_getNumberOfArguments(idle) != 2 || method_getTypeEncoding(behavior)[0] != 'q' ||
-        method_getTypeEncoding(idle)[0] != 'B') return;
-    %init(AGHomeGrabber);
+    unsigned int installed = 0;
+    Class hgv = objc_lookUpClass("SBHomeGrabberView");
+    if (hgv) {
+        if (AGHomeGrabberMethodOK(class_getClassMethod(hgv, @selector(defaultBehavior)), 2, 'q', '\0') &&
+            AGHomeGrabberMethodOK(class_getInstanceMethod(hgv, @selector(setBehavior:)), 3, 'v', 'q')) {
+            %init(AGHomeGrabberCore);
+            installed |= 1u << 0;
+        }
+        if (AGHomeGrabberMethodOK(class_getInstanceMethod(hgv, @selector(pointerWillExitRegion)), 2, 'v', '\0') &&
+            AGHomeGrabberMethodOK(class_getInstanceMethod(hgv, @selector(_autohideEffectivelyEnabled)), 2, 'B', '\0') &&
+            AGHomeGrabberMethodOK(class_getInstanceMethod(hgv, @selector(_updateIdleTouchAwarenessClient)), 2, 'v', '\0')) {
+            %init(AGHomeGrabberPointer);
+            installed |= 1u << 1;
+        }
+    }
+
+    if (hgv &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(hgv, @selector(_autohideEffectivelyEnabled)), 2, 'B', '\0') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(hgv, @selector(wantsAutoHideAlwaysEnabled)), 2, 'B', '\0')) {
+        %init(AGHomeGrabberIdle);
+        installed |= 1u << 5;
+    }
+    Class presence = objc_lookUpClass("SBAffordancePresenceController");
+    if (presence && AGHomeGrabberMethodOK(class_getInstanceMethod(presence, @selector(setAutoHideAffordance:)), 3, 'v', 'B')) {
+        %init(AGHomeGrabberPresence);
+        installed |= 1u << 6;
+    }
+
+    Class fsvc = objc_lookUpClass("SBFluidSwitcherViewController");
+    if (fsvc &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(fsvc, @selector(_homeGrabberViewBehaviorForAppLayout:)), 3, 'q', '@')) {
+        %init(AGHomeGrabberSwitcher);
+        installed |= 1u << 2;
+    }
+
+    Class haim = objc_lookUpClass("SBHomeAffordanceInteractionManager");
+    if (haim &&
+        AGHomeGrabberMethodOK(class_getClassMethod(haim, @selector(_wantsModernRevealGestureRecognizerBehaviors)), 2, 'B', '\0')) {
+        %init(AGHomeGrabberInteraction);
+        installed |= 1u << 3;
+    }
+
+    Class settingsCls = objc_lookUpClass("SBFHomeGrabberSettings");
+    Class animCls = objc_lookUpClass("SBFAnimationSettings");
+    if (settingsCls && animCls &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(settingsCls, @selector(setDefaultValues)), 2, 'v', '\0') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(settingsCls, @selector(setAutoHideTime:)), 3, 'v', 'd') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(settingsCls, @selector(setAutoHideTimeOnAppRequest:)), 3, 'v', 'd') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(settingsCls, @selector(hideAnimationSettings)), 2, '@', '\0') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(settingsCls, @selector(unhideAnimationSettings)), 2, '@', '\0') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(settingsCls, @selector(lumaResponseAnimationSettings)), 2, '@', '\0') &&
+        AGHomeGrabberMethodOK(class_getInstanceMethod(animCls, @selector(setDuration:)), 3, 'v', 'd')) {
+        %init(AGHomeGrabberSettings);
+        installed |= 1u << 4;
+    }
+    IOS18DebugLog([NSString stringWithFormat:@"HomeGrabber hooks installed mask=0x%x", installed]);
 }
 %ctor {
     @autoreleasepool {

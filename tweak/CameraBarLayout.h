@@ -59,6 +59,11 @@ static inline double AGCameraZoomReference(double original, AGCameraRect shutter
     return limit;
 }
 
+static inline double AGCameraClearZoomEdge(AGCameraRect shutter) {
+    double limit = floor(shutter.y) - 48;
+    return isfinite(limit) && limit > 0 ? limit : 0;
+}
+
 typedef struct {
     AGCameraRect thumbnail, flip, coveredRow;
 } AGCameraCorners;
@@ -74,14 +79,14 @@ static inline AGCameraCorners AGCameraCornerLayout(AGCameraLayout layout, AGCame
         !isfinite(t.x) || !isfinite(t.y) || !isfinite(t.width) || !isfinite(t.height) ||
         !isfinite(width) || !isfinite(height) || !isfinite(bottom) ||
         t.x < 0 || t.width < 28 || t.width > 64 || t.height < 28 || t.height > 64 ||
-        fabs(t.width - t.height) > 4 || t.x + t.width > layout.coveredSwitch.x + 8 ||
+        fabs(t.width - t.height) > 4 || t.x + t.width > layout.coveredSwitch.x + 16 ||
         t.y < shutter.y + shutter.height + 2 || t.y + t.height > height - bottom + 6 ||
         t.y > layout.coveredSwitch.y + layout.coveredSwitch.height / 2 ||
         t.y + t.height < layout.coveredSwitch.y) return off;
     double y = round(shutter.y + shutter.height / 2) - 24;
     double inset = round(width * 0.107) - 24;
     double top = fmin(layout.coveredSwitch.y, floor(t.y) - 1);
-    double edge = fmin(height, height - bottom + 6);
+    double edge = fmin(height, fmax(height - bottom + 6, ceil(t.y + t.height) + 1));
     if (y <= layout.dial.y + layout.dial.height || y + 48 >= top ||
         inset < 8 || inset + 48 > shutter.x - 8 ||
         width - inset - 48 < shutter.x + shutter.width + 8 || top >= edge) return off;
