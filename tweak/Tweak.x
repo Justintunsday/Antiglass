@@ -312,6 +312,13 @@ static BOOL hook_os_feature_enabled_impl(const char *domain, const char *feature
 
 // Spotlight opts in to the UIKit key only while both switches are on.
 // Its keyboard must keep the system feature flags and Solarium behavior.
+// Info.plist queries may run while CoreFoundation holds its main-bundle
+// lock. Resolve both identities before registering any bundle callbacks.
+// These are process-lifetime objects. A lookup that returns nil simply
+// disables the override for the corresponding API.
+static CFBundleRef sCompatMainCFBundle;
+static NSBundle *sCompatMainNSBundle;
+
 static inline BOOL IOS18UseCompatibilityKey(void) {
     uint32_t mask = IOS18RuntimeFeatureMask();
     return (mask & IOS18FeatGlobalCompat) && (!kIsSpotlightProcess || (mask & IOS18FeatHomeSearchLibrary));
@@ -319,8 +326,7 @@ static inline BOOL IOS18UseCompatibilityKey(void) {
 
 static CFTypeRef (*orig_CFBundleGetValueForInfoDictionaryKey)(CFBundleRef bundle, CFStringRef key);
 static CFTypeRef hook_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, CFStringRef key) {
-    if (IOS18UseCompatibilityKey() && bundle && key &&
-        bundle == CFBundleGetMainBundle() &&
+    if (bundle && bundle == sCompatMainCFBundle && key && IOS18UseCompatibilityKey() &&
         CFEqual(key, CFSTR("UIDesignRequiresCompatibility"))) {
         return kCFBooleanTrue;
     }
@@ -330,7 +336,7 @@ static CFTypeRef hook_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, C
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef bundle);
 static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
     CFDictionaryRef orig = orig_CFBundleGetInfoDictionary(bundle);
-    if (IOS18UseCompatibilityKey() && bundle && orig && bundle == CFBundleGetMainBundle()) {
+    if (bundle && bundle == sCompatMainCFBundle && orig && IOS18UseCompatibilityKey()) {
         if (CFDictionaryGetValue(orig, CFSTR("UIDesignRequiresCompatibility")) != kCFBooleanTrue) {
             static CFDictionaryRef sPatchedCFDict = NULL;
             static dispatch_once_t once;
@@ -351,8 +357,7 @@ static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
 %hook NSBundle
 
 - (id)objectForInfoDictionaryKey:(NSString *)key {
-    if (IOS18UseCompatibilityKey() &&
-        self == [NSBundle mainBundle] &&
+    if (self && self == sCompatMainNSBundle && IOS18UseCompatibilityKey() &&
         [key isEqualToString:@"UIDesignRequiresCompatibility"]) {
         return @YES;
     }
@@ -361,7 +366,7 @@ static CFDictionaryRef hook_CFBundleGetInfoDictionary(CFBundleRef bundle) {
 
 - (NSDictionary<NSString *, id> *)infoDictionary {
     NSDictionary<NSString *, id> *orig = %orig;
-    if (IOS18UseCompatibilityKey() && self == [NSBundle mainBundle] && orig) {
+    if (self && self == sCompatMainNSBundle && orig && IOS18UseCompatibilityKey()) {
         if (![orig[@"UIDesignRequiresCompatibility"] boolValue]) {
             static os_unfair_lock sDictLock = OS_UNFAIR_LOCK_INIT;
             static NSDictionary<NSString *, id> *sLastOrig = nil;
@@ -671,6 +676,9 @@ extern void AGInstallGlassSettings(void);
         }
 
         if (!kSkipCompatDesign && (initialMask & IOS18FeatGlobalCompat)) {
+            sCompatMainCFBundle = CFBundleGetMainBundle();
+            sCompatMainNSBundle = [NSBundle mainBundle];
+
             MSHookFunction((void *)CFBundleGetValueForInfoDictionaryKey,
                            (void *)hook_CFBundleGetValueForInfoDictionaryKey,
                            (void **)&orig_CFBundleGetValueForInfoDictionaryKey);
