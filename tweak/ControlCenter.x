@@ -490,6 +490,14 @@ typedef struct { NSUInteger column, row, width, height; } AGCCGridRect;
 static __unsafe_unretained id AGCCBatchOwner;
 static NSUInteger AGCCBatchRow;
 
+@protocol AGCCBatchAPI <NSObject>
+- (UIView *)caAnimationContainerView;
+- (void)addAnimation:(id)animation;
+- (double)snappedPresentationProgress;
+- (double)_delayForTransitionState:(id)state layoutRect:(AGCCGridRect)rect;
++ (id)animationWithParameters:(id)parameters delay:(double)delay animations:(void (^)(void))animations;
+@end
+
 %group AGCCMotion
 %hook CCUIOverlayStatusBarPresentationProvider
 - (void)_addModuleTransformAnimationsToBatch:(id)batch transitionState:(id)state previousTransitionState:(id)previous moduleView:(id)view layoutRect:(AGCCGridRect)rect gestureVelocity:(CGPoint)velocity {
@@ -541,6 +549,35 @@ static NSUInteger AGCCBatchRow;
         ![state respondsToSelector:@selector(type)] || [(id<AGCCMotionState>)state type] == 2) return delay;
     return delay == 0.025 * rect.row ? 0.016 * rect.row : delay;
 }
+
+// 23G90 0x223e4c75c is a bare RET, but the batch still enumerates
+// each module. Restore 22F76 0x1d7d26bfc inside that same batch.
+// CA owns scale, C2 owns translation on a separate container.
+- (void)_addModuleScaleAnimationsToBatch:(id)batch transitionState:(id)state moduleView:(id)view layoutRect:(AGCCGridRect)rect {
+    %orig;
+    if (!IOS18FeatOn(IOS18FeatControlCenter) || ![view respondsToSelector:@selector(caAnimationContainerView)] ||
+        ![state respondsToSelector:@selector(snappedPresentationProgress)] ||
+        ![state respondsToSelector:@selector(type)] || ![batch respondsToSelector:@selector(addAnimation:)]) return;
+    UIView *container = [(id<AGCCBatchAPI>)view caAnimationContainerView];
+    Class<AGCCBatchAPI> factory = (Class<AGCCBatchAPI>)NSClassFromString(@"CCUIAnimation");
+    if (![container isKindOfClass:UIView.class] ||
+        ![factory respondsToSelector:@selector(animationWithParameters:delay:animations:)]) return;
+    id<AGCCMotionParameters> p = [[NSClassFromString(@"CCUIMutableCASpringAnimationParameters") alloc] init];
+    if (![p respondsToSelector:@selector(setMass:)] || ![p respondsToSelector:@selector(setStiffness:)] ||
+        ![p respondsToSelector:@selector(setDamping:)]) return;
+    BOOL opening = [(id<AGCCMotionState>)state type] == 1;
+    [p setMass:1.0];
+    [p setStiffness:opening ? 125.4399 : 195.9655];
+    [p setDamping:opening ? 36.9337 : 20.5739];
+    double delay = [(id<AGCCBatchAPI>)self _delayForTransitionState:state layoutRect:rect];
+    double snap = [(id<AGCCBatchAPI>)state snappedPresentationProgress];
+    CGFloat scale = UIAccessibilityIsReduceMotionEnabled() ? 1.0 : snap + (1.0 - snap) * 0.8;
+    id animation = [factory animationWithParameters:p delay:delay animations:^{
+        container.transform = CGAffineTransformMakeScale(scale, scale);
+    }];
+    if (animation) [(id<AGCCBatchAPI>)batch addAnimation:animation];
+}
+
 
 + (id)_moduleAlphaCAAnimationParametersForTransitionState:(id)state {
     id native = %orig;
