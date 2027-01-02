@@ -12,6 +12,40 @@ static NSData *AGChineseStringsData(void) {
     return [NSData dataWithBytesNoCopy:AGChinese length:AGChinese_len freeWhenDone:NO];
 }
 
+// PreferenceLoader's libprefs category is optional on the host Settings
+// implementation. Use its normal registration only for our own panel.
+@protocol AGPanelRegistration <NSObject>
+- (NSArray *)specifiersFromEntry:(NSDictionary *)entry
+ sourcePreferenceLoaderBundlePath:(NSString *)directory title:(NSString *)title;
+@end
+
+static UIViewController *AGRegisteredPanel(void) {
+    NSString *registration = @"/var/jb/Library/PreferenceLoader/Preferences/AntiglassPrefs.plist";
+    NSString *path = @"/var/jb/Library/PreferenceBundles/AntiglassPrefs.bundle";
+    NSDictionary *record = [NSDictionary dictionaryWithContentsOfFile:registration];
+    NSDictionary *entry = record[@"entry"];
+    if (![entry isKindOfClass:NSDictionary.class] ||
+        ![entry[@"bundle"] isEqual:@"AntiglassPrefs"] ||
+        ![entry[@"cell"] isEqual:@"PSLinkCell"] ||
+        ![entry[@"detail"] isEqual:@"AntiglassRootListController"]) return nil;
+    NSBundle *bundle = [NSBundle bundleWithPath:path];
+    if (![bundle.bundleIdentifier isEqual:@"com.ios18spec.classicui.prefs"]) return nil;
+    id<AGPanelRegistration> loader = [NSClassFromString(@"PSListController") new];
+    if (![loader respondsToSelector:@selector(specifiersFromEntry:sourcePreferenceLoaderBundlePath:title:)]) return nil;
+    NSMutableDictionary *link = [entry mutableCopy];
+    link[@"bundlePath"] = path;
+    NSArray *specs = [loader specifiersFromEntry:link
+               sourcePreferenceLoaderBundlePath:registration.stringByDeletingLastPathComponent
+                                          title:@"AntiglassPrefs"];
+    if (!specs.count || ![bundle load]) return nil;
+    Class cls = bundle.principalClass;
+    if (![NSStringFromClass(cls) isEqual:entry[@"detail"]] ||
+        ![cls isSubclassOfClass:NSClassFromString(@"PSListController")]) return nil;
+    UIViewController *controller = [[cls alloc] init];
+    controller.title = @"AntiGlass · PreferenceLoader";
+    return controller;
+}
+
 @interface AGSettingsPanel : UITableViewController
 @property(nonatomic) BOOL compact;
 @property(nonatomic,copy) NSArray *groups;
@@ -141,7 +175,8 @@ static NSData *AGChineseStringsData(void) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     NSString *action = self.groups[ip.section][ip.row+1][@"action"];
     if ([action isEqual:@"details"]) {
-        AGSettingsPanel *detail = [[AGSettingsPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        UIViewController *detail = AGRegisteredPanel();
+        if (!detail) detail = [[AGSettingsPanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
         [self.parentViewController.navigationController pushViewController:detail animated:YES];
         return;
     }
