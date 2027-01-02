@@ -1,6 +1,7 @@
 // 22F76 PhotosUIPrivate, PUOneUpViewController 0x1af65ae54:
 // refreshed OneUp owns its actions and declines the navigation toolbar.
 // Keep navigation/title visibility under the native bars controller.
+static BOOL (*AGPhotosOriginalNavigation)(UIViewController *, SEL);
 static BOOL (*AGPhotosOriginalToolbar)(UIViewController *, SEL);
 static void (*AGPhotosOriginalAppear)(UIViewController *, SEL, BOOL);
 
@@ -25,7 +26,19 @@ static BOOL AGPhotosHasEmbeddedChrome(UIViewController *viewer) {
     UIView *root = viewer.viewIfLoaded;
     Class chrome = objc_lookUpClass("PUOneUpChromeViewController");
     if (!root || !chrome) return NO;
-    return AGPhotosFindChrome(viewer, root, chrome, 3);
+    if (AGPhotosFindChrome(viewer, root, chrome, 5)) return YES;
+    // In 23G90 a hosted chrome controller can be outside the child array.
+    SEL getter = NSSelectorFromString(@"chromeViewController");
+    Method method = class_getInstanceMethod(viewer.class, getter);
+    char type[16] = {};
+    if (!method || method_getNumberOfArguments(method) != 2) return NO;
+    method_getReturnType(method, type, sizeof(type));
+    if (type[0] != '@') return NO;
+    UIViewController *host = ((id (*)(id,SEL))[viewer methodForSelector:getter])(viewer,getter);
+    if (![host isKindOfClass:chrome] || ![host isKindOfClass:UIViewController.class]) return NO;
+    UIView *content = host.viewIfLoaded;
+    return content && root.window && content.window == root.window && content.superview &&
+        !host.isMovingFromParentViewController;
 }
 
 // Undo our own override only if the destination explicitly asks for its bar.
@@ -44,6 +57,10 @@ static void AGPhotosDidDisappear(UIViewController *viewer, SEL cmd, BOOL animate
         [nav setToolbarHidden:NO animated:NO];
     }
 }
+static BOOL AGPhotosWantsNavigation(UIViewController *viewer, SEL cmd) {
+    return AGPhotosOriginalNavigation(viewer, cmd) && !AGPhotosHasEmbeddedChrome(viewer);
+}
+
 static BOOL AGPhotosWantsToolbar(UIViewController *viewer, SEL cmd) {
     return AGPhotosOriginalToolbar(viewer, cmd) && !AGPhotosHasEmbeddedChrome(viewer);
 }
@@ -86,6 +103,9 @@ static void AGInstallOneUpChrome(void) {
         IOS18DebugLog(@"Photos: OneUp toolbar contract unavailable");
         return;
     }
+    SEL nav = NSSelectorFromString(@"pu_wantsNavigationBarVisible");
+    if (AGMediaBoolGetter(viewer, nav))
+        MSHookMessageEx(viewer, nav, (IMP)AGPhotosWantsNavigation, (IMP *)&AGPhotosOriginalNavigation);
     MSHookMessageEx(viewer, @selector(viewDidDisappear:), (IMP)AGPhotosDidDisappear, (IMP *)&AGPhotosOriginalDisappear);
     MSHookMessageEx(viewer, wants, (IMP)AGPhotosWantsToolbar, (IMP *)&AGPhotosOriginalToolbar);
     MSHookMessageEx(viewer, @selector(viewDidAppear:), (IMP)AGPhotosDidAppear, (IMP *)&AGPhotosOriginalAppear);
