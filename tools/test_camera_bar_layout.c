@@ -3,6 +3,10 @@
 #include <stdio.h>
 
 int main(void) {
+    AGCameraRect row = AGCameraShutterBounds((AGCameraRect){34,658,325,80},393);
+    assert(row.width == 80 && row.x == 156.5);
+    assert(AGCameraBarLayout(393,852,34,row,609).dial.width == 393);
+    assert(AGCameraShutterBounds((AGCameraRect){0,658,393,80},393).width == 393);
     AGCameraRect s = {161, 680, 71, 71};
     AGCameraLayout a = AGCameraBarLayout(393, 852, 34, s, 631);
     assert(a.dial.width == 393 && a.coveredSwitch.y > 751);

@@ -13,6 +13,17 @@ typedef struct {
     AGCameraRect coveredSwitch;
 } AGCameraLayout;
 
+// 23G90 reports the entire centered shutter row (325 x 80 on D47).
+// Normalize only a symmetric row with narrow equal side insets.
+static inline AGCameraRect AGCameraShutterBounds(AGCameraRect row, double width) {
+    if (row.width >= width * .70 && row.height >= 48 && row.height <= 100 &&
+        row.x >= 20 && row.x <= 52 && fabs(width - 2 * row.x - row.width) <= 1) {
+        row.x += (row.width - row.height) / 2;
+        row.width = row.height;
+    }
+    return row;
+}
+
 static inline AGCameraLayout AGCameraBarLayout(double width, double height, double bottom,
                                               AGCameraRect shutter, double zoomBottom) {
     AGCameraLayout off = {0};

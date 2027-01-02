@@ -79,6 +79,12 @@ static AGCameraRect AGCameraGeometry(CGRect r) {
     return (AGCameraRect){r.origin.x, r.origin.y, r.size.width, r.size.height};
 }
 
+static CGRect AGShutterFrame(AGFinder *finder) {
+    AGCameraRect r = AGCameraShutterBounds(AGCameraGeometry([finder externalChromeShutterButtonFrame]),
+                                          CGRectGetWidth(finder.bounds));
+    return CGRectMake(r.x, r.y, r.width, r.height);
+}
+
 static BOOL AGCameraVisibleWithin(UIView *view, UIView *finder) {
     if (![view isKindOfClass:UIView.class] || !view.window || view.window != finder.window) return NO;
     for (UIView *v = view; v; v = v.superview) {
@@ -294,7 +300,7 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     AGCameraCorners positions = {0};
     if (image) {
         CGRect frame = [source convertRect:source.bounds toView:finder];
-        positions = AGCameraCornerLayout(layout, AGCameraGeometry(finder.externalChromeShutterButtonFrame),
+        positions = AGCameraCornerLayout(layout, AGCameraGeometry(AGShutterFrame(finder)),
             AGCameraGeometry(frame), CGRectGetWidth(finder.bounds), CGRectGetHeight(finder.bounds),
             finder.safeAreaInsets.bottom);
     }
@@ -369,7 +375,7 @@ static BOOL AGCanDisplayCameraStrip(AGFinderController *vc, AGFinder *finder) {
     if (reload || (!self.dial.tracking && [self.dial selectedMode] != selected)) {
         [self.dial setSelectedMode:selected animated:attached && !UIAccessibilityIsReduceMotionEnabled()];
     }
-    CGRect shutter = finder.externalChromeShutterButtonFrame;
+    CGRect shutter = AGShutterFrame(finder);
     if (fabs(shutter.size.width - shutter.size.height) <= 2) {
         if (!self.ring) {
             self.ring = [UIView new];
@@ -421,7 +427,7 @@ static void AGRefreshCameraStrip(AGFinderController *vc) {
         [strip detach];
         return;
     }
-    CGRect s = [finder externalChromeShutterButtonFrame];
+    CGRect s = AGShutterFrame(finder);
     UIView<AGCameraZoom> *zoom = [finder zoomControl];
     // The control's full bounds include the expansion region of the zoom dial.
     UIView *platter = [zoom _buttonPlatter];
@@ -469,7 +475,7 @@ static void (*originalSensitive)(AGFinderController *, SEL);
 static double AGCameraZoomReferenceY(AGFinder *finder, SEL sel) {
     double original = originalZoomReference(finder, sel);
     if (!objc_getAssociatedObject(finder, &zoomLimitKey)) return original;
-    return AGCameraZoomReference(original, AGCameraGeometry(finder.externalChromeShutterButtonFrame));
+    return AGCameraZoomReference(original, AGCameraGeometry(AGShutterFrame(finder)));
 }
 
 static void AGCameraZoomChanged(AGFinderController *vc, SEL sel, id zoom) {

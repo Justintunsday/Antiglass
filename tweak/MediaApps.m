@@ -24,6 +24,24 @@ static void AGMediaOverride(Class cls, SEL sel, BOOL value) {
 
 #include "PhotosOneUp.inc"
 
+// The 23G90 library style guide requests white selected text even when
+// UIKit compatibility renders a white thumb. Preserve fonts and other states.
+static void (*AGOriginalZoomSegments)(UIView *, SEL);
+static void AGRefreshZoomSegments(UIView *owner, SEL cmd) {
+    AGOriginalZoomSegments(owner, cmd);
+    Class segment = objc_lookUpClass("PXCuratedLibraryZoomLevelSegmentedControl");
+    if (![segment isSubclassOfClass:UISegmentedControl.class]) return;
+    for (UIView *v in owner.subviews) {
+        if (![v isKindOfClass:segment]) continue;
+        UISegmentedControl *levels = (UISegmentedControl *)v;
+        NSMutableDictionary *attrs = [[levels titleTextAttributesForState:UIControlStateSelected] mutableCopy];
+        if (!attrs) attrs = [NSMutableDictionary dictionary];
+        attrs[NSForegroundColorAttributeName] = UIColor.blackColor;
+        levels.selectedSegmentTintColor = UIColor.whiteColor;
+        [levels setTitleTextAttributes:attrs forState:UIControlStateSelected];
+    }
+}
+
 static void AGInstallPhotos(void) {
     Class settings = objc_lookUpClass("PXLemonadeSettings");
     Class scene = objc_lookUpClass("PhotosWindowSceneDelegate");
@@ -38,6 +56,12 @@ static void AGInstallPhotos(void) {
     }
     AGMediaOverride(settings, @selector(enableTabs), NO);
     AGInstallOneUpChrome();
+    Class levels = objc_lookUpClass("PXCuratedLibraryZoomLevelControl");
+    SEL refresh = NSSelectorFromString(@"_updateSegmentedControl");
+    Method m = levels ? class_getInstanceMethod(levels, refresh) : NULL;
+    if (m && [levels isSubclassOfClass:UIView.class] && method_getNumberOfArguments(m) == 2 &&
+        method_getTypeEncoding(m)[0] == 'v')
+        MSHookMessageEx(levels, refresh, (IMP)AGRefreshZoomSegments, (IMP *)&AGOriginalZoomSegments);
     // Keep detail chrome and its view controller on the same native route.
     // Only the library root needs the legacy navigation setting.
     IOS18DebugLog(@"Photos: selected the single-library route");
