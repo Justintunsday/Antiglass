@@ -467,7 +467,102 @@ static void IOS18ProbeCCWindow(UIView *overlay) {
 
 %end // ControlCenterClassic
 
+#import <float.h>
+
+// 23G90 ControlCenterUI type encoding {CCUILayoutRect={CCUILayoutPoint=QQ}{CCUILayoutSize=QQ}}.
+typedef struct { NSUInteger column, row, width, height; } AGCCGridRect;
+@protocol AGCCMotionState <NSObject>
+- (BOOL)isInteractive;
+- (double)clampedPresentationProgress;
+- (NSInteger)type;
+@end
+@protocol AGCCMotionParameters <NSObject>
+- (void)setTension:(double)value;
+- (void)setFriction:(double)value;
+- (void)setMass:(double)value;
+- (void)setStiffness:(double)value;
+- (void)setDamping:(double)value;
+@end
+
+// The 23G90 parameter factory no longer receives layoutRect. Capture it only
+// during synchronous batch construction. Never associate state with animated
+// views or retain an animator across a reversal.
+static __unsafe_unretained id AGCCBatchOwner;
+static NSUInteger AGCCBatchRow;
+
+%group AGCCMotion
+%hook CCUIOverlayStatusBarPresentationProvider
+- (void)_addModuleTransformAnimationsToBatch:(id)batch transitionState:(id)state previousTransitionState:(id)previous moduleView:(id)view layoutRect:(AGCCGridRect)rect gestureVelocity:(CGPoint)velocity {
+    if (![NSThread isMainThread] || !IOS18FeatOn(IOS18FeatControlCenter)) {
+        %orig;
+        return;
+    }
+    id outerOwner = AGCCBatchOwner;
+    NSUInteger outerRow = AGCCBatchRow;
+    AGCCBatchOwner = self;
+    AGCCBatchRow = rect.row;
+    @try {
+        %orig;
+    } @finally {
+        AGCCBatchOwner = outerOwner;
+        AGCCBatchRow = outerRow;
+    }
+}
+
+- (id)_moduleTranslationAnimationParametersForTransitionState:(id)state previousTransitionState:(id)previous {
+    id native = %orig;
+    if (![NSThread isMainThread] || AGCCBatchOwner != self ||
+        ![state respondsToSelector:@selector(isInteractive)] ||
+        ![state respondsToSelector:@selector(clampedPresentationProgress)] ||
+        ![native respondsToSelector:@selector(mutableCopyWithZone:)]) return native;
+    id<AGCCMotionParameters> p = [native mutableCopy];
+    if (![p respondsToSelector:@selector(setTension:)] || ![p respondsToSelector:@selector(setFriction:)]) return native;
+    // 22F76 _baseC2... 0x1d7d246a8 + initializer 0x1d7d24748.
+    // The zero comparator at 0x18acbdc88 tests fabs(progress) < DBL_EPSILON.
+    id<AGCCMotionState> motion = state;
+    BOOL tracking = [motion isInteractive];
+    BOOL closing = [motion clampedPresentationProgress] < DBL_EPSILON;
+    BOOL reduced = UIAccessibilityIsReduceMotionEnabled();
+    double tension = tracking ? 1754.61 : (closing ? 436.1 : 250.0);
+    double friction = tracking ? 72.05 : (closing ? 41.8 : (reduced ? 30.0 : 22.0));
+    // 0x1d7d250c0. Ignore off-grid sentinel values and nonphysical tension.
+    double row = reduced ? 0 : AGCCBatchRow;
+    if (row * 10 >= tension) return native;
+    [p setTension:tension - 10 * row];
+    [p setFriction:friction + 3 * row];
+    return p;
+}
+
+- (double)_delayForTransitionState:(id)state layoutRect:(AGCCGridRect)rect {
+    double delay = %orig;
+    // 0x1d7d27640. Type 2 already uses (column + row) * .016 on
+    // 23G90. Preserve native suppression and adjust only the changed branch.
+    if (delay <= 0 || !IOS18FeatOn(IOS18FeatControlCenter) ||
+        ![state respondsToSelector:@selector(type)] || [(id<AGCCMotionState>)state type] == 2) return delay;
+    return delay == 0.025 * rect.row ? 0.016 * rect.row : delay;
+}
+
++ (id)_moduleAlphaCAAnimationParametersForTransitionState:(id)state {
+    id native = %orig;
+    if (!IOS18FeatOn(IOS18FeatControlCenter) || ![state respondsToSelector:@selector(type)] ||
+        ![native respondsToSelector:@selector(mutableCopyWithZone:)]) return native;
+    id<AGCCMotionParameters> p = [native mutableCopy];
+    if (![p respondsToSelector:@selector(setMass:)] || ![p respondsToSelector:@selector(setStiffness:)] ||
+        ![p respondsToSelector:@selector(setDamping:)]) return native;
+    // 22F76 0x1d7dc90b0..c8, index = (type == 1).
+    BOOL opening = [(id<AGCCMotionState>)state type] == 1;
+    [p setMass:1.0];
+    [p setStiffness:opening ? 341.0237 : 408.0394];
+    [p setDamping:opening ? 36.9337 : 40.4];
+    return p;
+}
+%end
+%end
+
 void IOS18InitControlCenter(void) {
+    if (NSClassFromString(@"CCUIOverlayStatusBarPresentationProvider")) {
+        %init(AGCCMotion);
+    }
     %init(ControlCenterClassic);
     IOS18InstallMediaLayout();
     void *expandedRadius = dlsym(RTLD_DEFAULT, "CCUISliderExpandedModuleContinuousCornerRadius");
