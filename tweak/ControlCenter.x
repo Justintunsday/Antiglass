@@ -534,12 +534,13 @@ static BOOL AGCCSupportsBatch(Class cls) {
 // 22F76 0x1d7d269ec instead varies the rubber band distance by grid row.
 // Capture the row when the batch is built, restore it when its block runs.
 static NSInteger AGCCExecutingRow = -1;
+static BOOL AGCCBatchLandscape;
 typedef void (^AGCCAnimationBody)(void);
 %group AGCCMotion
 %hook CCUIAnimation
 + (id)animationWithParameters:(id)parameters animations:(AGCCAnimationBody)body {
     if (![NSThread isMainThread] || !AGCCBatchOwner || !body || AGCCBatchRow > 64) return %orig;
-    NSInteger row = AGCCBatchRow;
+    NSInteger row = AGCCBatchLandscape ? -2 : (NSInteger)AGCCBatchRow;
     AGCCAnimationBody scoped = ^{
         if (![NSThread isMainThread]) { body(); return; }
         NSInteger saved = AGCCExecutingRow;
@@ -558,14 +559,14 @@ typedef void (^AGCCAnimationBody)(void);
 %hook CCUIOverlayStatusBarPresentationProvider
 - (double)_moduleViewRubberBandingHeight {
     double native = %orig;
-    if (![NSThread isMainThread] || AGCCExecutingRow < 0 || !IOS18FeatOn(IOS18FeatControlCenter) ||
+    if (![NSThread isMainThread] || AGCCExecutingRow == -1 || !IOS18FeatOn(IOS18FeatControlCenter) ||
         UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return native;
     static BOOL logged;
     if (!logged && IOS18FeatOn(IOS18FeatDebugLog)) {
         logged = YES;
         IOS18DebugLog([NSString stringWithFormat:@"CC row callback %ld native height %.2f",(long)AGCCExecutingRow,native]);
     }
-    if (UIInterfaceOrientationIsLandscape(UIApplication.sharedApplication.statusBarOrientation)) return 24.0;
+    if (AGCCExecutingRow == -2) return 24.0;
     return 184.0 * (1.0 + (UIAccessibilityIsReduceMotionEnabled() ? 0.0 : 0.25 * AGCCExecutingRow));
 }
 - (double)_moduleViewStretchPercentageForTransitionState:(id)state {
@@ -579,11 +580,15 @@ typedef void (^AGCCAnimationBody)(void);
     }
     id outerOwner = AGCCBatchOwner;
     NSUInteger outerRow = AGCCBatchRow;
+    BOOL previousLandscape = AGCCBatchLandscape;
+    UIWindow *window = [view isKindOfClass:UIView.class] ? [(UIView *)view window] : nil;
+    AGCCBatchLandscape = CGRectGetWidth(window.bounds) > CGRectGetHeight(window.bounds);
     AGCCBatchOwner = self;
     AGCCBatchRow = rect.row;
     @try {
         %orig;
     } @finally {
+        AGCCBatchLandscape = previousLandscape;
         AGCCBatchOwner = outerOwner;
         AGCCBatchRow = outerRow;
     }
